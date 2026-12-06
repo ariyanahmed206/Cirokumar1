@@ -105,6 +105,7 @@ export interface AdminSessionStatus {
   authenticated: boolean;
   needsSetup: boolean;
   hasEnvAdmin: boolean;
+  ephemeral?: boolean;
   username?: string;
 }
 

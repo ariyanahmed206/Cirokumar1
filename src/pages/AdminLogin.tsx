@@ -14,6 +14,7 @@ export function AdminLogin({ onSuccess }: AdminLoginProps) {
   const [checking, setChecking] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [hasEnvAdmin, setHasEnvAdmin] = useState(false);
+  const [ephemeral, setEphemeral] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -33,6 +34,7 @@ export function AdminLogin({ onSuccess }: AdminLoginProps) {
         }
         setNeedsSetup(status.needsSetup);
         setHasEnvAdmin(Boolean(status.hasEnvAdmin));
+        setEphemeral(Boolean(status.ephemeral));
       })
       .catch(() => {
         if (active) setNeedsSetup(false);
@@ -95,6 +97,26 @@ export function AdminLogin({ onSuccess }: AdminLoginProps) {
 
   return (
     <div className="max-w-md mx-auto space-y-5">
+      {ephemeral && (
+        <div className="bg-amber-50 border border-amber-300 p-4 text-xs text-amber-950 space-y-1.5 leading-relaxed">
+          <p className="font-semibold">স্থায়ী ডাটাবেইজ এখনো যুক্ত করা হয়নি</p>
+          <p>
+            Vercel-এ ডাটাবেইজ ছাড়া অ্যাডমিন অ্যাকাউন্ট ও সেশন রিসেট হয়ে যায়। স্থায়ীভাবে লগইন ও ডাটা সেভ রাখতে Vercel-এর{" "}
+            <span className="font-medium">Environment Variables</span>-এ{" "}
+            <code className="px-1 bg-white border border-amber-200">GOOGLE_SHEET_URL</code> অথবা{" "}
+            <code className="px-1 bg-white border border-amber-200">DATABASE_URL</code> (Neon) যুক্ত করে{" "}
+            <span className="font-medium">Redeploy</span> করুন।
+            {!hasEnvAdmin && (
+              <>
+                {" "}ডাটাবেইজের আগে টেস্ট করতে{" "}
+                <code className="px-1 bg-white border border-amber-200">ADMIN_USERNAME</code> ও{" "}
+                <code className="px-1 bg-white border border-amber-200">ADMIN_PASSWORD</code> যোগ করে Redeploy করুন।
+              </>
+            )}
+          </p>
+        </div>
+      )}
+
       <div className="bg-white border border-stone-200 p-6 sm:p-8 space-y-6">
         <div className="space-y-1.5 text-center border-b border-stone-200 pb-5">
           <div className="w-11 h-11 mx-auto bg-[#EEF4F0] text-[#0B5335] flex items-center justify-center mb-2">

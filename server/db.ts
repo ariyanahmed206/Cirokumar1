@@ -691,7 +691,7 @@ export async function findAdminByUsername(username: string) {
 }
 
 function getStatelessSigningKey(): Buffer | null {
-  const secret = (process.env.ADMIN_PASSWORD || "").trim();
+  const secret = (process.env.SESSION_SECRET || process.env.ADMIN_PASSWORD || "").trim();
   if (!secret || secret.length < 6) return null;
   return crypto.createHash("sha256").update(`chirakumar-session:${secret}`).digest();
 }

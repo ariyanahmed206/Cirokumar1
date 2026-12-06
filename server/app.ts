@@ -20,6 +20,7 @@ import {
   deleteNotice,
   deleteNotification,
   findAdminByUsername,
+  getActiveBackend,
   getCommitteeById,
   getMemberById,
   getSettings,
@@ -164,10 +165,14 @@ app.get("/api/admin/status", async (req, res, next) => {
     const session = await getOptionalAdmin(req);
     const envAdmin = getEnvAdminConfig();
     const hasAdmin = await hasAnyAdminUser();
+    const ephemeral =
+      Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) &&
+      getActiveBackend() === "json";
     res.json({
       authenticated: Boolean(session),
       needsSetup: !hasAdmin && !envAdmin,
       hasEnvAdmin: Boolean(envAdmin),
+      ephemeral,
       username: session?.username,
     });
   } catch (err) {
