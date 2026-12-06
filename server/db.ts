@@ -15,14 +15,14 @@ import type {
   SiteSettings,
   StoragePayload,
 } from "../src/types";
-import { DEFAULT_LOGO_URL } from "../src/data/seedData";
-import { buildInitialSeedPayload } from "./seedData";
+import { DEFAULT_LOGO_URL } from "../src/data/seedData.js";
+import { buildInitialSeedPayload } from "./seedData.js";
 import {
   isSheetsEnabled,
   sheetsReadAll,
   sheetsWriteAll,
   sheetsWriteTable,
-} from "./sheets";
+} from "./sheets.js";
 
 export type StorageBackend = "sheets" | "neon" | "json";
 
@@ -690,17 +690,63 @@ export async function findAdminByUsername(username: string) {
   return rows.find((u) => u.username.trim().toLowerCase() === normalized) || null;
 }
 
+function getStatelessSigningKey(): Buffer | null {
+  const secret = (process.env.ADMIN_PASSWORD || "").trim();
+  if (!secret || secret.length < 6) return null;
+  return crypto.createHash("sha256").update(`chirakumar-session:${secret}`).digest();
+}
+
+function createSignedStatelessToken(userId: string, username: string, expMs: number): string | null {
+  const key = getStatelessSigningKey();
+  if (!key) return null;
+  const payload = Buffer.from(JSON.stringify({ u: userId, n: username, e: expMs }), "utf8").toString(
+    "base64url"
+  );
+  const sig = crypto.createHmac("sha256", key).update(payload).digest("base64url");
+  return `v1.${payload}.${sig}`;
+}
+
+function verifySignedStatelessToken(
+  token: string
+): { userId: string; username: string } | null {
+  if (!token.startsWith("v1.")) return null;
+  const key = getStatelessSigningKey();
+  if (!key) return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [, payload, sig] = parts;
+  const expectedSig = crypto.createHmac("sha256", key).update(payload).digest("base64url");
+  if (!timingSafeStringEqual(sig, expectedSig)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as {
+      u?: string;
+      n?: string;
+      e?: number;
+    };
+    if (!parsed.u || !parsed.n || !parsed.e || parsed.e <= Date.now()) return null;
+    return { userId: parsed.u, username: parsed.n };
+  } catch {
+    return null;
+  }
+}
+
 export async function createAdminSession(userId: string, username: string): Promise<string> {
-  const rawToken = crypto.randomBytes(32).toString("hex");
-  const tokenHash = hashToken(rawToken);
   const now = Date.now();
+  const expMs = now + SESSION_TTL_MS;
+  const isEphemeralVercel =
+    Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) &&
+    getActiveBackend() === "json";
+  const rawToken =
+    (isEphemeralVercel && createSignedStatelessToken(userId, username, expMs)) ||
+    crypto.randomBytes(32).toString("hex");
+  const tokenHash = hashToken(rawToken);
   const sessions = await readTable("admin_sessions", true);
   const valid = sessions.filter((s) => new Date(s.expiresAt).getTime() > now);
   valid.push({
     tokenHash,
     userId,
     username,
-    expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
+    expiresAt: new Date(expMs).toISOString(),
     createdAt: new Date(now).toISOString(),
   });
   await writeTable("admin_sessions", valid.slice(-50));
@@ -719,8 +765,16 @@ export async function validateAdminSession(
       timingSafeStringEqual(s.tokenHash, targetHash) &&
       new Date(s.expiresAt).getTime() > now
   );
-  if (!match) return null;
-  return { userId: match.userId, username: match.username };
+  if (match) {
+    return { userId: match.userId, username: match.username };
+  }
+  if (
+    Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) &&
+    getActiveBackend() === "json"
+  ) {
+    return verifySignedStatelessToken(rawToken);
+  }
+  return null;
 }
 
 export async function deleteAdminSession(rawToken: string | undefined): Promise<void> {

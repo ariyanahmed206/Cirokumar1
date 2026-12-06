@@ -102,7 +102,7 @@ async function requestJson<T>(
     }
     const errMsg =
       (parsed as { error?: string } | null)?.error ||
-      "অনুরোধ সম্পন্ন করা যায়নি। আবার চেষ্টা করুন।";
+      `অনুরোধ সম্পন্ন করা যায়নি (HTTP ${res.status})। আবার চেষ্টা করুন।`;
     throw new Error(errMsg);
   }
   return parsed as T;

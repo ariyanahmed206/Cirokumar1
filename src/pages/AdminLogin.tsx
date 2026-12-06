@@ -13,6 +13,7 @@ export function AdminLogin({ onSuccess }: AdminLoginProps) {
   const { showToast } = useToast();
   const [checking, setChecking] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
+  const [hasEnvAdmin, setHasEnvAdmin] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -31,6 +32,7 @@ export function AdminLogin({ onSuccess }: AdminLoginProps) {
           return;
         }
         setNeedsSetup(status.needsSetup);
+        setHasEnvAdmin(Boolean(status.hasEnvAdmin));
       })
       .catch(() => {
         if (active) setNeedsSetup(false);
@@ -104,6 +106,8 @@ export function AdminLogin({ onSuccess }: AdminLoginProps) {
           <p className="text-xs text-stone-500 leading-relaxed">
             {needsSetup
               ? "এখনো কোনো অ্যাডমিন অ্যাকাউন্ট তৈরি হয়নি। আপনার পছন্দের ইউজারনেম ও শক্তিশালী পাসওয়ার্ড দিয়ে প্রথম অ্যাকাউন্ট তৈরি করুন।"
+              : hasEnvAdmin
+              ? "এই সার্ভারে আগে থেকেই Environment Variables (ADMIN_USERNAME ও ADMIN_PASSWORD) সেট করা আছে। সেই তথ্য দিয়ে লগইন করুন।"
               : "চিরকুমার সংঘ বাংলাদেশ পরিচালনা প্যানেলে প্রবেশ করুন।"}
           </p>
         </div>
