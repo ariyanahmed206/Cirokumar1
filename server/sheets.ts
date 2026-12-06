@@ -1,0 +1,265 @@
+import type { StoragePayload } from "../src/types";
+
+const ALLOWED_SHEET_HOSTS = new Set([
+  "script.google.com",
+  "script.googleusercontent.com",
+]);
+
+const CACHE_TTL_MS = 10_000;
+const REQUEST_TIMEOUT_MS = 15_000;
+const MAX_CELL_CHARS = 48_000;
+
+let cachedData: StoragePayload | null = null;
+let cacheTimestamp = 0;
+let inFlightRead: Promise<StoragePayload> | null = null;
+
+export function getValidatedSheetUrl(): string | null {
+  const raw = (process.env.GOOGLE_SHEET_URL || "").trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "https:") {
+      throw new Error("GOOGLE_SHEET_URL must use https:");
+    }
+    if (!ALLOWED_SHEET_HOSTS.has(parsed.hostname.toLowerCase())) {
+      throw new Error(`Disallowed Google Sheet host: ${parsed.hostname}`);
+    }
+    return parsed.toString();
+  } catch (err) {
+    console.error("[sheets] Invalid GOOGLE_SHEET_URL:", err);
+    return null;
+  }
+}
+
+export function isSheetsEnabled(): boolean {
+  return Boolean(getValidatedSheetUrl());
+}
+
+export function invalidateSheetsCache(): void {
+  cachedData = null;
+  cacheTimestamp = 0;
+}
+
+function getSecret(): string {
+  return (process.env.GOOGLE_SHEET_SECRET || "").trim();
+}
+
+function sanitizeRowsForSheet<T extends Record<string, unknown>>(rows: T[]): Record<string, string>[] {
+  return rows.map((row) => {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(row)) {
+      let s = v === undefined || v === null ? "" : String(v);
+      if (s.length > MAX_CELL_CHARS) s = s.slice(0, MAX_CELL_CHARS);
+      out[k] = s;
+    }
+    return out;
+  });
+}
+
+function normalizePayload(raw: Record<string, unknown>): StoragePayload {
+  const arr = (key: string) => (Array.isArray(raw[key]) ? (raw[key] as Record<string, string>[]) : []);
+  return {
+    members: arr("members").map((m) => ({
+      id: String(m.id || ""),
+      memberNumber: String(m.memberNumber || m.id || ""),
+      name: String(m.name || ""),
+      age: Number(m.age) || 22,
+      profession: String(m.profession || ""),
+      area: String(m.area || ""),
+      education: String(m.education || ""),
+      phone: String(m.phone || ""),
+      email: String(m.email || ""),
+      hobbies: String(m.hobbies || ""),
+      about: String(m.about || ""),
+      photo: String(m.photo || ""),
+      photoVisibility: m.photoVisibility === "hide" ? "hide" : "show",
+      createdAt: String(m.createdAt || new Date().toISOString()),
+    })),
+    committees: arr("committees").map((c) => ({
+      id: String(c.id || ""),
+      name: String(c.name || ""),
+      description: String(c.description || ""),
+      orderIndex: Number(c.orderIndex) || 0,
+      createdAt: String(c.createdAt || new Date().toISOString()),
+    })),
+    committee_members: arr("committee_members").map((cm) => ({
+      id: String(cm.id || ""),
+      committeeId: String(cm.committeeId || ""),
+      memberId: String(cm.memberId || ""),
+      name: String(cm.name || ""),
+      position: String(cm.position || ""),
+      photo: String(cm.photo || ""),
+      orderIndex: Number(cm.orderIndex) || 0,
+      createdAt: String(cm.createdAt || new Date().toISOString()),
+    })),
+    events: arr("events").map((e) => ({
+      id: String(e.id || ""),
+      title: String(e.title || ""),
+      date: String(e.date || ""),
+      time: String(e.time || ""),
+      location: String(e.location || ""),
+      description: String(e.description || ""),
+      createdAt: String(e.createdAt || new Date().toISOString()),
+    })),
+    notices: arr("notices").map((n) => ({
+      id: String(n.id || ""),
+      title: String(n.title || ""),
+      date: String(n.date || ""),
+      content: String(n.content || ""),
+      createdAt: String(n.createdAt || new Date().toISOString()),
+    })),
+    notifications: arr("notifications").map((n) => ({
+      id: String(n.id || ""),
+      title: String(n.title || ""),
+      message: String(n.message || ""),
+      type: n.type === "alert" || n.type === "announcement" ? n.type : "info",
+      createdAt: String(n.createdAt || new Date().toISOString()),
+    })),
+    donations: arr("donations").map((d) => ({
+      id: String(d.id || ""),
+      donorName: String(d.donorName || ""),
+      phone: String(d.phone || ""),
+      method: d.method === "নগদ" || d.method === "রকেট" ? d.method : "বিকাশ",
+      amount: Number(d.amount) || 0,
+      transactionId: String(d.transactionId || ""),
+      note: String(d.note || ""),
+      status: d.status === "verified" ? "verified" : "pending",
+      createdAt: String(d.createdAt || new Date().toISOString()),
+    })),
+    messages: arr("messages").map((m) => ({
+      id: String(m.id || ""),
+      name: String(m.name || ""),
+      email: String(m.email || ""),
+      message: String(m.message || ""),
+      createdAt: String(m.createdAt || new Date().toISOString()),
+    })),
+    settings: arr("settings").map((s) => ({
+      key: String(s.key || ""),
+      value: String(s.value || ""),
+    })),
+    admin_users: arr("admin_users").map((u) => ({
+      id: String(u.id || ""),
+      username: String(u.username || ""),
+      passwordHash: String(u.passwordHash || ""),
+      createdAt: String(u.createdAt || new Date().toISOString()),
+    })),
+    admin_sessions: arr("admin_sessions").map((s) => ({
+      tokenHash: String(s.tokenHash || ""),
+      userId: String(s.userId || ""),
+      username: String(s.username || ""),
+      expiresAt: String(s.expiresAt || ""),
+      createdAt: String(s.createdAt || new Date().toISOString()),
+    })),
+  };
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal, redirect: "follow" });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function sheetsReadAll(forceRefresh = false): Promise<StoragePayload> {
+  const now = Date.now();
+  if (!forceRefresh && cachedData && now - cacheTimestamp < CACHE_TTL_MS) {
+    return cachedData;
+  }
+  if (!forceRefresh && inFlightRead) {
+    return inFlightRead;
+  }
+
+  const baseUrl = getValidatedSheetUrl();
+  if (!baseUrl) {
+    throw new Error("Google Sheets URL is not configured or invalid");
+  }
+
+  const secret = getSecret();
+  inFlightRead = (async () => {
+    const res = await fetchWithTimeout(baseUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "readAll", secret }),
+    });
+    if (!res.ok) {
+      throw new Error(`Google Sheets HTTP ${res.status}`);
+    }
+    const json = (await res.json()) as { ok?: boolean; data?: Record<string, unknown>; error?: string };
+    if (!json.ok || !json.data) {
+      throw new Error(json.error || "Invalid response from Google Sheets");
+    }
+    const normalized = normalizePayload(json.data);
+    cachedData = normalized;
+    cacheTimestamp = Date.now();
+    return normalized;
+  })();
+
+  try {
+    return await inFlightRead;
+  } finally {
+    inFlightRead = null;
+  }
+}
+
+export async function sheetsWriteTable<K extends keyof StoragePayload>(
+  table: K,
+  rows: StoragePayload[K]
+): Promise<void> {
+  const baseUrl = getValidatedSheetUrl();
+  if (!baseUrl) {
+    throw new Error("Google Sheets URL is not configured or invalid");
+  }
+  const res = await fetchWithTimeout(baseUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "writeTable",
+      secret: getSecret(),
+      table,
+      rows: sanitizeRowsForSheet(rows as unknown as Record<string, unknown>[]),
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Google Sheets write HTTP ${res.status}`);
+  }
+  const json = (await res.json()) as { ok?: boolean; error?: string };
+  if (!json.ok) {
+    throw new Error(json.error || "Google Sheets write failed");
+  }
+  if (cachedData) {
+    cachedData = { ...cachedData, [table]: rows };
+    cacheTimestamp = Date.now();
+  }
+}
+
+export async function sheetsWriteAll(data: StoragePayload): Promise<void> {
+  const baseUrl = getValidatedSheetUrl();
+  if (!baseUrl) {
+    throw new Error("Google Sheets URL is not configured or invalid");
+  }
+  const sanitized: Record<string, Record<string, string>[]> = {};
+  for (const key of Object.keys(data) as (keyof StoragePayload)[]) {
+    sanitized[key] = sanitizeRowsForSheet(data[key] as unknown as Record<string, unknown>[]);
+  }
+  const res = await fetchWithTimeout(baseUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "writeAll",
+      secret: getSecret(),
+      data: sanitized,
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Google Sheets writeAll HTTP ${res.status}`);
+  }
+  const json = (await res.json()) as { ok?: boolean; error?: string };
+  if (!json.ok) {
+    throw new Error(json.error || "Google Sheets writeAll failed");
+  }
+  cachedData = data;
+  cacheTimestamp = Date.now();
+}
