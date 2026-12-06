@@ -106,6 +106,7 @@ export interface AdminSessionStatus {
   needsSetup: boolean;
   hasEnvAdmin: boolean;
   ephemeral?: boolean;
+  sheetsAuthError?: boolean;
   username?: string;
 }
 

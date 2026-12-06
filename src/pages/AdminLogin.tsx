@@ -15,6 +15,7 @@ export function AdminLogin({ onSuccess }: AdminLoginProps) {
   const [needsSetup, setNeedsSetup] = useState(false);
   const [hasEnvAdmin, setHasEnvAdmin] = useState(false);
   const [ephemeral, setEphemeral] = useState(false);
+  const [sheetsAuthError, setSheetsAuthError] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -35,6 +36,7 @@ export function AdminLogin({ onSuccess }: AdminLoginProps) {
         setNeedsSetup(status.needsSetup);
         setHasEnvAdmin(Boolean(status.hasEnvAdmin));
         setEphemeral(Boolean(status.ephemeral));
+        setSheetsAuthError(Boolean(status.sheetsAuthError));
       })
       .catch(() => {
         if (active) setNeedsSetup(false);
@@ -97,6 +99,20 @@ export function AdminLogin({ onSuccess }: AdminLoginProps) {
 
   return (
     <div className="max-w-md mx-auto space-y-5">
+      {sheetsAuthError && (
+        <div className="bg-red-50 border border-red-300 p-4 text-xs text-red-950 space-y-1.5 leading-relaxed">
+          <p className="font-semibold">Google Sheet সিক্রেট কী মেলেনি (Unauthorized)</p>
+          <p>
+            আপনার Apps Script-এ{" "}
+            <code className="px-1 bg-white border border-red-200">API_SECRET</code> সেট করা আছে, কিন্তু সার্ভারে{" "}
+            <code className="px-1 bg-white border border-red-200">GOOGLE_SHEET_SECRET</code> দেওয়া নেই বা মিলছে না।{" "}
+            Environment Variables-এ সঠিক{" "}
+            <code className="px-1 bg-white border border-red-200">GOOGLE_SHEET_SECRET</code> বসিয়ে Redeploy করুন (অথবা Apps Script থেকে{" "}
+            <code className="px-1 bg-white border border-red-200">API_SECRET</code> মুছে Save করুন)।
+          </p>
+        </div>
+      )}
+
       {ephemeral && (
         <div className="bg-amber-50 border border-amber-300 p-4 text-xs text-amber-950 space-y-1.5 leading-relaxed">
           <p className="font-semibold">স্থায়ী ডাটাবেইজ এখনো যুক্ত করা হয়নি</p>

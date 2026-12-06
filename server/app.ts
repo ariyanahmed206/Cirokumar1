@@ -25,6 +25,7 @@ import {
   getMemberById,
   getSettings,
   hasAnyAdminUser,
+  hasSheetsAuthError,
   listAdminUsers,
   listCommittees,
   listDonations,
@@ -33,6 +34,7 @@ import {
   listMessages,
   listNotices,
   listNotifications,
+  SheetsAuthError,
   stripPrivateMemberFields,
   timingSafeStringEqual,
   updateCommitteeMember,
@@ -173,6 +175,7 @@ app.get("/api/admin/status", async (req, res, next) => {
       needsSetup: !hasAdmin && !envAdmin,
       hasEnvAdmin: Boolean(envAdmin),
       ephemeral,
+      sheetsAuthError: hasSheetsAuthError(),
       username: session?.username,
     });
   } catch (err) {
@@ -824,8 +827,11 @@ app.use("/api", (_req, res) => {
 
 // Error handler (never leak raw stack/credentials)
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  if (err instanceof SheetsAuthError) {
+    return res.status(503).json({ error: err.message });
+  }
   console.error("[api error]", err);
-  res.status(500).json({
+  return res.status(500).json({
     error: "সার্ভারে একটি অস্থায়ী সমস্যা হয়েছে। অনুগ্রহ করে পরে আবার চেষ্টা করুন।",
   });
 });

@@ -9,9 +9,23 @@ const CACHE_TTL_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_CELL_CHARS = 48_000;
 
+export class SheetsAuthError extends Error {
+  constructor() {
+    super(
+      "Google Sheet অনুমোদন ব্যর্থ হয়েছে: Environment Variables-এ GOOGLE_SHEET_SECRET যুক্ত করুন এবং Apps Script-এর API_SECRET-এর সাথে হুবহু মিলিয়ে নিন।"
+    );
+    this.name = "SheetsAuthError";
+  }
+}
+
 let cachedData: StoragePayload | null = null;
 let cacheTimestamp = 0;
 let inFlightRead: Promise<StoragePayload> | null = null;
+let lastAuthError = false;
+
+export function hasSheetsAuthError(): boolean {
+  return lastAuthError;
+}
 
 export function getValidatedSheetUrl(): string | null {
   const raw = (process.env.GOOGLE_SHEET_URL || "").trim();
@@ -189,8 +203,13 @@ export async function sheetsReadAll(forceRefresh = false): Promise<StoragePayloa
     }
     const json = (await res.json()) as { ok?: boolean; data?: Record<string, unknown>; error?: string };
     if (!json.ok || !json.data) {
+      if (String(json.error || "").toLowerCase().includes("unauthorized")) {
+        lastAuthError = true;
+        throw new SheetsAuthError();
+      }
       throw new Error(json.error || "Invalid response from Google Sheets");
     }
+    lastAuthError = false;
     const normalized = normalizePayload(json.data);
     cachedData = normalized;
     cacheTimestamp = Date.now();
@@ -227,8 +246,13 @@ export async function sheetsWriteTable<K extends keyof StoragePayload>(
   }
   const json = (await res.json()) as { ok?: boolean; error?: string };
   if (!json.ok) {
+    if (String(json.error || "").toLowerCase().includes("unauthorized")) {
+      lastAuthError = true;
+      throw new SheetsAuthError();
+    }
     throw new Error(json.error || "Google Sheets write failed");
   }
+  lastAuthError = false;
   if (cachedData) {
     cachedData = { ...cachedData, [table]: rows };
     cacheTimestamp = Date.now();
@@ -258,8 +282,13 @@ export async function sheetsWriteAll(data: StoragePayload): Promise<void> {
   }
   const json = (await res.json()) as { ok?: boolean; error?: string };
   if (!json.ok) {
+    if (String(json.error || "").toLowerCase().includes("unauthorized")) {
+      lastAuthError = true;
+      throw new SheetsAuthError();
+    }
     throw new Error(json.error || "Google Sheets writeAll failed");
   }
+  lastAuthError = false;
   cachedData = data;
   cacheTimestamp = Date.now();
 }

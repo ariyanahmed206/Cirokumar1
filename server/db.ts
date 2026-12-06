@@ -18,11 +18,17 @@ import type {
 import { DEFAULT_LOGO_URL } from "../src/data/seedData.js";
 import { buildInitialSeedPayload } from "./seedData.js";
 import {
+  hasSheetsAuthError,
   isSheetsEnabled,
+  SheetsAuthError,
   sheetsReadAll,
   sheetsWriteAll,
   sheetsWriteTable,
 } from "./sheets.js";
+
+export { hasSheetsAuthError, SheetsAuthError };
+
+let sheetsAuthWarned = false;
 
 export type StorageBackend = "sheets" | "neon" | "json";
 
@@ -219,8 +225,21 @@ async function readTable<K extends keyof StoragePayload>(
 ): Promise<StoragePayload[K]> {
   const backend = getActiveBackend();
   if (backend === "sheets") {
-    const all = forceRefresh ? await sheetsReadAll(true) : await ensureSheetsSeeded();
-    return all[table];
+    try {
+      const all = forceRefresh ? await sheetsReadAll(true) : await ensureSheetsSeeded();
+      return all[table];
+    } catch (err) {
+      if (err instanceof SheetsAuthError && !forceRefresh) {
+        if (!sheetsAuthWarned) {
+          sheetsAuthWarned = true;
+          console.warn(
+            "[sheets] Unauthorized: GOOGLE_SHEET_SECRET is missing or does not match Apps Script API_SECRET. Serving read-only fallback until configured."
+          );
+        }
+        return readJsonStore()[table];
+      }
+      throw err;
+    }
   }
   if (backend === "neon") {
     return readNeonTable(table);
