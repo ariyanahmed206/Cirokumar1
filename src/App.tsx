@@ -218,8 +218,9 @@ function AppShell() {
     } else {
       content = (
         <AdminLogin
-          onSuccess={(user) => {
+          onSuccess={(user, role) => {
             setAdminUsername(user);
+            setAdminRole(role);
             navigate("/admin", true);
           }}
         />
