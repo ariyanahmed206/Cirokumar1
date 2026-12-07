@@ -450,6 +450,37 @@ export async function createCommittee(name: string, description: string): Promis
   return { ...created, members: [] };
 }
 
+export async function updateCommittee(
+  id: string,
+  patch: { name?: string; description?: string }
+): Promise<Committee | null> {
+  const rows = await readTable("committees", true);
+  const index = rows.findIndex((item) => item.id === id);
+  if (index < 0) return null;
+  const updated = { ...rows[index], ...patch };
+  const next = [...rows]; next[index] = updated;
+  await writeTable("committees", next);
+  return { ...updated, members: (await listCommittees()).find((item) => item.id === id)?.members || [] };
+}
+
+export async function bulkAddCommitteeMembers(
+  committeeId: string,
+  entries: { memberId?: string; name?: string; position: string; photo?: string }[]
+): Promise<CommitteeMember[]> {
+  const committees = await readTable("committees", true);
+  if (!committees.some((item) => item.id === committeeId)) throw new Error("কমিটি পাওয়া যায়নি");
+  const all = await readTable("committee_members", true);
+  let order = all.filter((item) => item.committeeId === committeeId).reduce((max, item) => Math.max(max, item.orderIndex || 0), 0);
+  const now = new Date().toISOString();
+  const created = entries.map((entry) => ({
+    id: generateId("cm"), committeeId, memberId: entry.memberId || "",
+    name: entry.name || "", position: entry.position, photo: entry.photo || "",
+    orderIndex: ++order, createdAt: now,
+  }));
+  await writeTable("committee_members", [...all, ...created]);
+  return created;
+}
+
 export async function deleteCommittee(id: string): Promise<boolean> {
   const committees = await readTable("committees", true);
   const next = committees.filter((c) => c.id !== id);
