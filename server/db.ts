@@ -25,12 +25,13 @@ import {
   hasSheetsAuthError,
   isSheetsEnabled,
   SheetsAuthError,
+  SheetsTimeoutError,
   sheetsReadAll,
   sheetsWriteAll,
   sheetsWriteTable,
 } from "./sheets.js";
 
-export { hasSheetsAuthError, SheetsAuthError };
+export { hasSheetsAuthError, SheetsAuthError, SheetsTimeoutError };
 
 export type StorageBackend = "sheets" | "neon" | "json";
 

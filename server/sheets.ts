@@ -5,8 +5,8 @@ const ALLOWED_SHEET_HOSTS = new Set([
   "script.googleusercontent.com",
 ]);
 
-const CACHE_TTL_MS = 10_000;
-const REQUEST_TIMEOUT_MS = 15_000;
+const CACHE_TTL_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 40_000;
 const MAX_CELL_CHARS = 48_000;
 
 export class SheetsAuthError extends Error {
@@ -15,6 +15,15 @@ export class SheetsAuthError extends Error {
       "Google Sheet অনুমোদন ব্যর্থ হয়েছে: Environment Variables-এ GOOGLE_SHEET_SECRET যুক্ত করুন এবং Apps Script-এর API_SECRET-এর সাথে হুবহু মিলিয়ে নিন।"
     );
     this.name = "SheetsAuthError";
+  }
+}
+
+export class SheetsTimeoutError extends Error {
+  constructor() {
+    super(
+      "Google Sheets থেকে সাড়া পেতে নির্ধারিত সময়ের চেয়ে বেশি সময় লাগছে। অনুগ্রহ করে কয়েক সেকেন্ড পর আবার চেষ্টা করুন।"
+    );
+    this.name = "SheetsTimeoutError";
   }
 }
 
@@ -193,11 +202,20 @@ function normalizePayload(raw: Record<string, unknown>): StoragePayload {
   };
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = REQUEST_TIMEOUT_MS
+): Promise<Response> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, { ...init, signal: controller.signal, redirect: "follow" });
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new SheetsTimeoutError();
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
   }
@@ -244,6 +262,11 @@ export async function sheetsReadAll(forceRefresh = false): Promise<StoragePayloa
 
   try {
     return await inFlightRead;
+  } catch (err) {
+    if (!forceRefresh && cachedData && err instanceof SheetsTimeoutError) {
+      return cachedData;
+    }
+    throw err;
   } finally {
     inFlightRead = null;
   }

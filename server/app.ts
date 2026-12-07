@@ -43,6 +43,7 @@ import {
   restoreRecycleBinItem,
   type SessionActor,
   SheetsAuthError,
+  SheetsTimeoutError,
   stripPrivateMemberFields,
   timingSafeStringEqual,
   updateAdminUser,
@@ -1042,9 +1043,17 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   if (err instanceof SheetsAuthError) {
     return res.status(503).json({ error: err.message });
   }
+  if (err instanceof SheetsTimeoutError) {
+    return res.status(504).json({ error: err.message });
+  }
   const msg = err instanceof Error ? err.message : "";
   if (msg.includes("Google Apps Script (Code.gs)")) {
     return res.status(503).json({ error: msg });
+  }
+  if (err instanceof Error && err.name === "AbortError") {
+    return res.status(504).json({
+      error: "Google Sheets থেকে সাড়া পেতে নির্ধারিত সময়ের চেয়ে বেশি সময় লাগছে। অনুগ্রহ করে কয়েক সেকেন্ড পর আবার চেষ্টা করুন।",
+    });
   }
   console.error("[api error]", err);
   return res.status(500).json({
