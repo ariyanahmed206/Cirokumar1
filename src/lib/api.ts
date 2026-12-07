@@ -344,6 +344,39 @@ export async function createAdminAccount(
   });
 }
 
+export async function createAdminAccount(
+  username: string,
+  password: string,
+  role: "admin" | "moderator" = "admin"
+): Promise<AdminUserSummary> {
+  return requestJson<AdminUserSummary>("/api/admin/users", {
+    method: "POST",
+    body: JSON.stringify({ username, password, role }),
+  });
+}
+
+export async function deleteAdminAccount(id: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(`/api/admin/users/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function updateAdminRole(id: string, role: "admin" | "moderator"): Promise<AdminUserSummary> {
+  return requestJson<AdminUserSummary>(`/api/admin/users/${encodeURIComponent(id)}/role`, {
+    method: "PUT", body: JSON.stringify({ role }),
+  });
+}
+
+export async function fetchRecycleBin(): Promise<import("../types").RecycleBinItem[]> {
+  return requestJson<import("../types").RecycleBinItem[]>("/api/admin/recycle-bin");
+}
+
+export async function restoreRecycleBinItem(id: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(`/api/admin/recycle-bin/${encodeURIComponent(id)}/restore`, { method: "POST" });
+}
+
+export async function permanentlyDeleteRecycleBinItem(id: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(`/api/admin/recycle-bin/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
 export async function changeAdminPassword(
   currentPassword: string,
   newPassword: string
@@ -383,6 +416,19 @@ export async function adminCreateCommittee(
   return requestJson<Committee>("/api/committees", {
     method: "POST",
     body: JSON.stringify({ name, description }),
+  });
+}
+
+export async function adminUpdateCommittee(id: string, patch: { name?: string; description?: string }): Promise<Committee> {
+  return requestJson<Committee>(`/api/committees/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(patch) });
+}
+
+export async function adminBulkAddCommitteeMembers(
+  committeeId: string,
+  members: { memberId?: string; name?: string; position: string; photo?: string }[]
+): Promise<CommitteeMember[]> {
+  return requestJson<CommitteeMember[]>(`/api/committees/${encodeURIComponent(committeeId)}/members/bulk`, {
+    method: "POST", body: JSON.stringify({ members }),
   });
 }
 
