@@ -295,8 +295,8 @@ export async function fetchAdminStatus(): Promise<AdminSessionStatus> {
 export async function bootstrapAdmin(
   username: string,
   password: string
-): Promise<{ token: string; username: string }> {
-  const data = await requestJson<{ token: string; username: string }>(
+): Promise<{ token: string; username: string; role: "admin" | "moderator" }> {
+  const data = await requestJson<{ token: string; username: string; role: "admin" | "moderator" }>(
     "/api/admin/bootstrap",
     {
       method: "POST",
