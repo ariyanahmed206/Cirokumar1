@@ -797,7 +797,9 @@ export async function deleteAdminUser(id: string, currentUserId: string): Promis
   const rows = await readTable("admin_users", true);
   const target = rows.find((u) => u.id === id);
   if (!target) return false;
-  if (target.role !== "moderator") throw new Error("শুধু Moderator অ্যাকাউন্ট মুছতে পারবেন");
+  if (target.role !== "moderator" && rows.filter((u) => (u.role || "admin") === "admin").length <= 1) {
+    throw new Error("শেষ Admin অ্যাকাউন্টটি মুছে ফেলা যাবে না");
+  }
   await writeTable("admin_users", rows.filter((u) => u.id !== id));
   const sessions = await readTable("admin_sessions", true);
   await writeTable("admin_sessions", sessions.filter((s) => s.userId !== id));
