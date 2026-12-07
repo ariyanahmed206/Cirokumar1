@@ -553,6 +553,7 @@ export async function deleteCommitteeMember(id: string): Promise<boolean> {
   const all = await readTable("committee_members", true);
   const next = all.filter((item) => item.id !== id);
   if (next.length === all.length) return false;
+  await archiveDeletedRecord("committee_members", all.find((item) => item.id === id)! as unknown as Record<string, unknown>);
   await writeTable("committee_members", next);
   return true;
 }
