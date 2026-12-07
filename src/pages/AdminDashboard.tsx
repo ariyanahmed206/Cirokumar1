@@ -1784,9 +1784,9 @@ export function AdminDashboard({
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="text-xs text-stone-500">তৈরি: {formatBnDate(u.createdAt)}</span>
-                    {u.role === "moderator" && (
+                    {u.username !== username && (
                       <>
-                        <button type="button" disabled={busy} onClick={() => handleChangeAdminRole(u.id, "admin")} className="text-xs px-2 py-1 border border-stone-300 hover:border-[#0B5335]">Admin করুন</button>
+                        <button type="button" disabled={busy} onClick={() => handleChangeAdminRole(u.id, u.role === "moderator" ? "admin" : "moderator")} className="text-xs px-2 py-1 border border-stone-300 hover:border-[#0B5335]">{u.role === "moderator" ? "Admin করুন" : "Moderator করুন"}</button>
                         <button type="button" disabled={busy} onClick={() => handleDeleteAdmin(u.id)} className="text-xs px-2 py-1 border border-red-200 text-red-700">মুছুন</button>
                       </>
                     )}
