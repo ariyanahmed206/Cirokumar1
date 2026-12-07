@@ -155,7 +155,17 @@ function normalizePayload(raw: Record<string, unknown>): StoragePayload {
       id: String(u.id || ""),
       username: String(u.username || ""),
       passwordHash: String(u.passwordHash || ""),
+      role: u.role === "moderator" ? "moderator" : "admin",
       createdAt: String(u.createdAt || new Date().toISOString()),
+    })),
+    recycle_bin: arr("recycle_bin").map((r) => ({
+      id: String(r.id || ""),
+      tableName: String(r.tableName || ""),
+      recordId: String(r.recordId || ""),
+      label: String(r.label || ""),
+      payload: String(r.payload || ""),
+      deletedBy: String(r.deletedBy || ""),
+      deletedAt: String(r.deletedAt || new Date().toISOString()),
     })),
     admin_sessions: arr("admin_sessions").map((s) => ({
       tokenHash: String(s.tokenHash || ""),
