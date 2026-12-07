@@ -1,12 +1,9 @@
 {
-  "rewrites": [
+  "redirects": [
     {
-      "source": "/api/(.*)",
-      "destination": "/api/index?__path=$1"
-    },
-    {
-      "source": "/((?!api/|assets/|src/assets/).*)",
-      "destination": "/index.html"
+      "source": "/(.*)",
+      "destination": "https://chirakumar-kez8wpw5.manus.space",
+      "permanent": false
     }
   ]
 }
