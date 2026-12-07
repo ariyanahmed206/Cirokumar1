@@ -90,6 +90,7 @@ type AdminTab =
 
 interface AdminDashboardProps {
   username: string;
+  role: "admin" | "moderator";
   committees: Committee[];
   events: ClubEvent[];
   notices: Notice[];
@@ -114,6 +115,7 @@ const TABS: { id: AdminTab; label: string; icon: React.ComponentType<{ className
 
 export function AdminDashboard({
   username,
+  role,
   committees,
   events,
   notices,
@@ -780,7 +782,7 @@ export function AdminDashboard({
       {/* 9-Tab Navigation */}
       <div className="bg-white border border-stone-200 px-3 overflow-x-auto scrollbar-hide">
         <div className="flex items-center gap-1 -mb-px">
-          {TABS.map(({ id, label, icon: Icon }) => {
+          {TABS.filter(({ id }) => role === "admin" || !["admin", "recycle", "settings"].includes(id)).map(({ id, label, icon: Icon }) => {
             const active = tab === id;
             const count =
               id === "members"
@@ -1702,7 +1704,7 @@ export function AdminDashboard({
       )}
 
       {/* TAB 8: ADMIN ACCOUNTS */}
-      {tab === "admin" && (
+      {tab === "admin" && role === "admin" && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <form
             onSubmit={handleChangePassword}
@@ -1796,7 +1798,7 @@ export function AdminDashboard({
         </div>
       )}
 
-      {tab === "recycle" && (
+      {tab === "recycle" && role === "admin" && (
         <div className="bg-white border border-stone-200 divide-y divide-stone-200">
           <div className="p-4">
             <h3 className="font-bold text-stone-900">রিসাইকেল বিন</h3>
@@ -1818,7 +1820,7 @@ export function AdminDashboard({
       )}
 
       {/* TAB 9: SETTINGS */}
-      {tab === "settings" && (
+      {tab === "settings" && role === "admin" && (
         <form
           onSubmit={handleSaveSettings}
           className="max-w-2xl bg-white border border-stone-200 p-6 space-y-6"
