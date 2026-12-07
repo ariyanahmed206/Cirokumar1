@@ -95,10 +95,23 @@ export interface SiteSettings {
   appDownloadUrl: string;
 }
 
+export type AdminRole = "admin" | "moderator";
+
 export interface AdminUserSummary {
   id: string;
   username: string;
+  role: AdminRole;
   createdAt: string;
+}
+
+export interface RecycleBinItem {
+  id: string;
+  tableName: string;
+  recordId: string;
+  label: string;
+  payload: string;
+  deletedBy: string;
+  deletedAt: string;
 }
 
 export interface AdminSessionStatus {
@@ -108,6 +121,7 @@ export interface AdminSessionStatus {
   ephemeral?: boolean;
   sheetsAuthError?: boolean;
   username?: string;
+  role?: AdminRole;
 }
 
 export interface StoragePayload {
@@ -120,7 +134,8 @@ export interface StoragePayload {
   donations: Donation[];
   messages: ContactMessage[];
   settings: { key: string; value: string }[];
-  admin_users: { id: string; username: string; passwordHash: string; createdAt: string }[];
+  admin_users: { id: string; username: string; passwordHash: string; role?: AdminRole; createdAt: string }[];
+  recycle_bin: RecycleBinItem[];
   admin_sessions: {
     tokenHash: string;
     userId: string;

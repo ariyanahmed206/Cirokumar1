@@ -5,7 +5,7 @@ import { useRouter } from "../lib/router";
 import { useToast } from "../lib/toast";
 
 interface AdminLoginProps {
-  onSuccess: (username: string) => void;
+  onSuccess: (username: string, role: "admin" | "moderator") => void;
 }
 
 export function AdminLogin({ onSuccess }: AdminLoginProps) {
@@ -29,7 +29,7 @@ export function AdminLogin({ onSuccess }: AdminLoginProps) {
       .then((status) => {
         if (!active) return;
         if (status.authenticated && status.username) {
-          onSuccess(status.username);
+          onSuccess(status.username, status.role || "admin");
           navigate("/admin", true);
           return;
         }
@@ -71,7 +71,7 @@ export function AdminLogin({ onSuccess }: AdminLoginProps) {
       const res = needsSetup
         ? await bootstrapAdmin(username.trim(), password)
         : await loginAdmin(username.trim(), password);
-      onSuccess(res.username);
+      onSuccess(res.username, res.role);
       showToast(
         needsSetup
           ? "প্রথম অ্যাডমিন অ্যাকাউন্ট তৈরি ও লগইন সম্পন্ন হয়েছে।"

@@ -32,6 +32,13 @@ import {
   adminDeleteMessage,
   adminDeleteNotice,
   adminDeleteNotification,
+  adminBulkAddCommitteeMembers,
+  adminUpdateCommittee,
+  adminDeleteAccount,
+  updateAdminRole,
+  fetchRecycleBin,
+  restoreRecycleBinItem,
+  permanentlyDeleteRecycleBinItem,
   adminFetchDonations,
   adminFetchMembers,
   adminFetchMessages,
@@ -66,6 +73,7 @@ import type {
   NotificationType,
   PhotoVisibility,
   SiteSettings,
+  RecycleBinItem,
 } from "../types";
 
 type AdminTab =
@@ -77,10 +85,12 @@ type AdminTab =
   | "notifications"
   | "messages"
   | "admin"
+  | "recycle"
   | "settings";
 
 interface AdminDashboardProps {
   username: string;
+  role: "admin" | "moderator";
   committees: Committee[];
   events: ClubEvent[];
   notices: Notice[];
@@ -99,11 +109,13 @@ const TABS: { id: AdminTab; label: string; icon: React.ComponentType<{ className
   { id: "notifications", label: "বার্তা", icon: Bell },
   { id: "messages", label: "ইনবক্স", icon: Mail },
   { id: "admin", label: "অ্যাডমিন", icon: UserCog },
+  { id: "recycle", label: "রিসাইকেল বিন", icon: Trash2 },
   { id: "settings", label: "সেটিংস", icon: Settings },
 ];
 
 export function AdminDashboard({
   username,
+  role,
   committees,
   events,
   notices,
@@ -176,6 +188,11 @@ export function AdminDashboard({
   const [newPass, setNewPass] = useState("");
   const [newAdminUser, setNewAdminUser] = useState("");
   const [newAdminPass, setNewAdminPass] = useState("");
+  const [newAdminRole, setNewAdminRole] = useState<"admin" | "moderator">("admin");
+  const [recycleBin, setRecycleBin] = useState<RecycleBinItem[]>([]);
+  const [bulkCommitteeText, setBulkCommitteeText] = useState("");
+  const [editCommitteeName, setEditCommitteeName] = useState("");
+  const [editCommitteeDescription, setEditCommitteeDescription] = useState("");
 
   // Settings form
   const [logoUrl, setLogoUrl] = useState(settings.logoUrl);
@@ -447,6 +464,84 @@ export function AdminDashboard({
     }
   };
 
+  const handleSaveCommittee = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCommittee || !editCommitteeName.trim()) return;
+    setBusy(true);
+    try {
+      await adminUpdateCommittee(selectedCommittee.id, { name: editCommitteeName.trim(), description: editCommitteeDescription.trim() });
+      await onRefreshPublic();
+      showToast("কমিটির তথ্য আপডেট হয়েছে।", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "কমিটি আপডেট হয়নি।", "error");
+    } finally { setBusy(false); }
+  };
+
+  const handleBulkAddCommitteeMembers = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCommittee) return;
+    const entries = bulkCommitteeText.split("\n").map((line) => {
+      const [name, position] = line.split("|").map((part) => part.trim());
+      return { name, position };
+    }).filter((entry): entry is { name: string; position: string } => Boolean(entry.name && entry.position));
+    if (!entries.length) {
+      showToast("প্রতি লাইনে নাম | পদবী লিখুন।", "error");
+      return;
+    }
+    setBusy(true);
+    try {
+      await adminBulkAddCommitteeMembers(selectedCommittee.id, entries);
+      setBulkCommitteeText("");
+      await onRefreshPublic();
+      showToast(`${entries.length} জন সদস্য কমিটিতে যুক্ত হয়েছে।`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Bulk Add ব্যর্থ হয়েছে।", "error");
+    } finally { setBusy(false); }
+  };
+
+  const handleDeleteAdmin = async (id: string) => {
+    if (!window.confirm("এই অ্যাকাউন্টটি মুছে ফেলবেন?")) return;
+    setBusy(true);
+    try {
+      await adminDeleteAccount(id);
+      setAdminUsers((prev) => prev.filter((user) => user.id !== id));
+      showToast("অ্যাকাউন্ট মুছে ফেলা হয়েছে।", "success");
+    } catch (err) { showToast(err instanceof Error ? err.message : "অ্যাকাউন্ট মুছতে পারেনি।", "error"); }
+    finally { setBusy(false); }
+  };
+
+  const handleChangeAdminRole = async (id: string, role: "admin" | "moderator") => {
+    setBusy(true);
+    try {
+      const updated = await updateAdminRole(id, role);
+      setAdminUsers((prev) => prev.map((user) => user.id === id ? updated : user));
+      showToast("অ্যাকাউন্টের Role পরিবর্তন হয়েছে।", "success");
+    } catch (err) { showToast(err instanceof Error ? err.message : "Role পরিবর্তন হয়নি।", "error"); }
+    finally { setBusy(false); }
+  };
+
+  const handleRestoreItem = async (id: string) => {
+    setBusy(true);
+    try {
+      await restoreRecycleBinItem(id);
+      setRecycleBin((prev) => prev.filter((item) => item.id !== id));
+      await onRefreshPublic();
+      showToast("তথ্য Restore হয়েছে।", "success");
+    } catch (err) { showToast(err instanceof Error ? err.message : "Restore করা যায়নি।", "error"); }
+    finally { setBusy(false); }
+  };
+
+  const handlePermanentDelete = async (id: string) => {
+    if (!window.confirm("এই তথ্য স্থায়ীভাবে মুছে ফেলবেন? এটি আর ফেরত আনা যাবে না।")) return;
+    setBusy(true);
+    try {
+      await permanentlyDeleteRecycleBinItem(id);
+      setRecycleBin((prev) => prev.filter((item) => item.id !== id));
+      showToast("তথ্য স্থায়ীভাবে মুছে ফেলা হয়েছে।", "success");
+    } catch (err) { showToast(err instanceof Error ? err.message : "মুছে ফেলা যায়নি।", "error"); }
+    finally { setBusy(false); }
+  };
+
   const handleAddCommitteeMember = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeCommitteeId) return;
@@ -610,11 +705,12 @@ export function AdminDashboard({
     e.preventDefault();
     setBusy(true);
     try {
-      const created = await createAdminAccount(newAdminUser.trim(), newAdminPass);
+      const created = await createAdminAccount(newAdminUser.trim(), newAdminPass, newAdminRole);
       setAdminUsers((prev) => [...prev, created]);
       setNewAdminUser("");
       setNewAdminPass("");
-      showToast("নতুন অ্যাডমিন তৈরি হয়েছে।", "success");
+      setNewAdminRole("admin");
+      showToast("নতুন অ্যাকাউন্ট তৈরি হয়েছে।", "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "তৈরি করা যায়নি।", "error");
     } finally {
@@ -646,6 +742,20 @@ export function AdminDashboard({
 
   const selectedCommittee = committees.find((c) => c.id === activeCommitteeId);
 
+  useEffect(() => {
+    if (tab !== "recycle") return;
+    fetchRecycleBin().then(setRecycleBin).catch((err) =>
+      showToast(err instanceof Error ? err.message : "রিসাইকেল বিন লোড হয়নি।", "error")
+    );
+  }, [tab, showToast]);
+
+  useEffect(() => {
+    if (selectedCommittee) {
+      setEditCommitteeName(selectedCommittee.name);
+      setEditCommitteeDescription(selectedCommittee.description);
+    }
+  }, [selectedCommittee?.id, selectedCommittee?.name, selectedCommittee?.description]);
+
   return (
     <div className="space-y-6">
       {/* Top Bar */}
@@ -669,10 +779,10 @@ export function AdminDashboard({
         </button>
       </div>
 
-      {/* 9-Tab Navigation */}
+      {/* Admin dashboard navigation */}
       <div className="bg-white border border-stone-200 px-3 overflow-x-auto scrollbar-hide">
         <div className="flex items-center gap-1 -mb-px">
-          {TABS.map(({ id, label, icon: Icon }) => {
+          {TABS.filter(({ id }) => role === "admin" || !["admin", "recycle", "settings"].includes(id)).map(({ id, label, icon: Icon }) => {
             const active = tab === id;
             const count =
               id === "members"
@@ -1195,6 +1305,18 @@ export function AdminDashboard({
           <div className="lg:col-span-8 space-y-4">
             {selectedCommittee ? (
               <>
+                <form onSubmit={handleSaveCommittee} className="bg-white border border-stone-200 p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <h3 className="sm:col-span-2 text-sm font-bold text-stone-900">কমিটির তথ্য সম্পাদনা</h3>
+                  <input value={editCommitteeName} onChange={(e) => setEditCommitteeName(e.target.value)} required className="px-3 py-2 border border-stone-300 text-sm" placeholder="কমিটির নাম" />
+                  <input value={editCommitteeDescription} onChange={(e) => setEditCommitteeDescription(e.target.value)} className="px-3 py-2 border border-stone-300 text-sm" placeholder="বিবরণ" />
+                  <button disabled={busy} className="sm:col-span-2 justify-self-start px-4 py-2 bg-stone-800 text-white text-sm">কমিটি আপডেট করুন</button>
+                </form>
+                <form onSubmit={handleBulkAddCommitteeMembers} className="bg-white border border-stone-200 p-4 space-y-2">
+                  <h3 className="text-sm font-bold text-stone-900">একসাথে অনেক সদস্য যুক্ত করুন</h3>
+                  <p className="text-xs text-stone-500">প্রতি লাইনে একজন: নাম | পদবী</p>
+                  <textarea value={bulkCommitteeText} onChange={(e) => setBulkCommitteeText(e.target.value)} rows={4} placeholder={"রহিম | সভাপতি\nকরিম | সাধারণ সম্পাদক"} className="w-full px-3 py-2 border border-stone-300 text-sm" />
+                  <button disabled={busy} className="px-4 py-2 bg-[#0B5335] text-white text-sm">Bulk Add করুন</button>
+                </form>
                 <form
                   onSubmit={handleAddCommitteeMember}
                   className="bg-white border border-stone-200 p-5 space-y-3"
@@ -1582,7 +1704,7 @@ export function AdminDashboard({
       )}
 
       {/* TAB 8: ADMIN ACCOUNTS */}
-      {tab === "admin" && (
+      {tab === "admin" && role === "admin" && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <form
             onSubmit={handleChangePassword}
@@ -1619,7 +1741,7 @@ export function AdminDashboard({
             onSubmit={handleCreateAdmin}
             className="bg-white border border-stone-200 p-5 space-y-3.5"
           >
-            <h3 className="text-base font-bold text-stone-900">নতুন অ্যাডমিন তৈরি</h3>
+            <h3 className="text-base font-bold text-stone-900">নতুন Admin / Moderator তৈরি</h3>
             <input
               type="text"
               required
@@ -1638,12 +1760,16 @@ export function AdminDashboard({
               onChange={(e) => setNewAdminPass(e.target.value)}
               className="w-full px-3 py-2 border border-stone-300 text-sm"
             />
+            <select value={newAdminRole} onChange={(e) => setNewAdminRole(e.target.value as "admin" | "moderator")} className="w-full px-3 py-2 border border-stone-300 text-sm bg-white">
+              <option value="admin">Admin</option>
+              <option value="moderator">Moderator</option>
+            </select>
             <button
               type="submit"
               disabled={busy}
               className="px-5 py-2.5 bg-[#0B5335] text-white text-sm font-medium hover:bg-[#083F28] cursor-pointer"
             >
-              অ্যাডমিন তৈরি করুন
+              অ্যাকাউন্ট তৈরি করুন
             </button>
           </form>
 
@@ -1652,10 +1778,19 @@ export function AdminDashboard({
             <div className="divide-y divide-stone-200">
               {adminUsers.map((u) => (
                 <div key={u.id} className="py-2.5 flex items-center justify-between text-sm">
-                  <span className="font-semibold text-stone-900">{u.username}</span>
-                  <span className="text-xs text-stone-500">
-                    তৈরি: {formatBnDate(u.createdAt)}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-stone-900">{u.username}</span>
+                    <span className="text-[10px] px-2 py-0.5 rounded bg-stone-100 text-stone-600">{u.role === "moderator" ? "Moderator" : "Admin"}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-stone-500">তৈরি: {formatBnDate(u.createdAt)}</span>
+                    {u.username !== username && (
+                      <>
+                        <button type="button" disabled={busy} onClick={() => handleChangeAdminRole(u.id, u.role === "moderator" ? "admin" : "moderator")} className="text-xs px-2 py-1 border border-stone-300 hover:border-[#0B5335]">{u.role === "moderator" ? "Admin করুন" : "Moderator করুন"}</button>
+                        <button type="button" disabled={busy} onClick={() => handleDeleteAdmin(u.id)} className="text-xs px-2 py-1 border border-red-200 text-red-700">মুছুন</button>
+                      </>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -1663,8 +1798,29 @@ export function AdminDashboard({
         </div>
       )}
 
+      {tab === "recycle" && role === "admin" && (
+        <div className="bg-white border border-stone-200 divide-y divide-stone-200">
+          <div className="p-4">
+            <h3 className="font-bold text-stone-900">রিসাইকেল বিন</h3>
+            <p className="text-xs text-stone-500">মুছে ফেলা তথ্য এখান থেকে Restore অথবা স্থায়ীভাবে Delete করতে পারবেন।</p>
+          </div>
+          {recycleBin.length === 0 ? <p className="p-6 text-sm text-stone-500">রিসাইকেল বিন খালি।</p> : recycleBin.map((item) => (
+            <div key={item.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-stone-900">{item.label}</p>
+                <p className="text-xs text-stone-500">{item.tableName} · {formatBnDate(item.deletedAt)} · {item.deletedBy}</p>
+              </div>
+              <div className="flex gap-2">
+                <button type="button" disabled={busy} onClick={() => handleRestoreItem(item.id)} className="px-3 py-1.5 bg-[#0B5335] text-white text-xs">Restore</button>
+                <button type="button" disabled={busy} onClick={() => handlePermanentDelete(item.id)} className="px-3 py-1.5 border border-red-300 text-red-700 text-xs">স্থায়ীভাবে মুছুন</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* TAB 9: SETTINGS */}
-      {tab === "settings" && (
+      {tab === "settings" && role === "admin" && (
         <form
           onSubmit={handleSaveSettings}
           className="max-w-2xl bg-white border border-stone-200 p-6 space-y-6"
