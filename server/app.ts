@@ -323,8 +323,9 @@ app.delete("/api/admin/users/:id", requireOwner, async (req: AuthedRequest, res,
   } catch (err) { next(err); }
 });
 
-app.put("/api/admin/users/:id/role", requireOwner, async (req, res, next) => {
+app.put("/api/admin/users/:id/role", requireOwner, async (req: AuthedRequest, res, next) => {
   try {
+    if (String(req.params.id || "") === req.adminUser!.userId) return res.status(400).json({ error: "নিজের Role পরিবর্তন করতে পারবেন না।" });
     const role = req.body?.role === "moderator" ? "moderator" : "admin";
     const updated = await setAdminUserRole(String(req.params.id || ""), role);
     if (!updated) return res.status(404).json({ error: "অ্যাকাউন্ট পাওয়া যায়নি।" });
