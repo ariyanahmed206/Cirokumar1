@@ -779,7 +779,7 @@ export function AdminDashboard({
         </button>
       </div>
 
-      {/* 9-Tab Navigation */}
+      {/* Admin dashboard navigation */}
       <div className="bg-white border border-stone-200 px-3 overflow-x-auto scrollbar-hide">
         <div className="flex items-center gap-1 -mb-px">
           {TABS.filter(({ id }) => role === "admin" || !["admin", "recycle", "settings"].includes(id)).map(({ id, label, icon: Icon }) => {
