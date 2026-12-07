@@ -310,8 +310,8 @@ export async function bootstrapAdmin(
 export async function loginAdmin(
   username: string,
   password: string
-): Promise<{ token: string; username: string }> {
-  const data = await requestJson<{ token: string; username: string }>(
+): Promise<{ token: string; username: string; role: "admin" | "moderator" }> {
+  const data = await requestJson<{ token: string; username: string; role: "admin" | "moderator" }>(
     "/api/admin/login",
     {
       method: "POST",
