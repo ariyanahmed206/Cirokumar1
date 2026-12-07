@@ -336,16 +336,6 @@ export async function fetchAdminUsers(): Promise<AdminUserSummary[]> {
 
 export async function createAdminAccount(
   username: string,
-  password: string
-): Promise<AdminUserSummary> {
-  return requestJson<AdminUserSummary>("/api/admin/users", {
-    method: "POST",
-    body: JSON.stringify({ username, password }),
-  });
-}
-
-export async function createAdminAccount(
-  username: string,
   password: string,
   role: "admin" | "moderator" = "admin"
 ): Promise<AdminUserSummary> {
