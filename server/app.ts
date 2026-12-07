@@ -277,7 +277,7 @@ app.post("/api/admin/logout", async (req, res, next) => {
   }
 });
 
-app.get("/api/admin/users", requireOwner, async (_req, res, next) => {
+app.get("/api/admin/users", requireAdmin, async (_req, res, next) => {
   try {
     const users = await listAdminUsers();
     res.json(users);
