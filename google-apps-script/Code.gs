@@ -7,10 +7,10 @@
  * ৩. এই সম্পূর্ণ কোডটি পেস্ট করে Save করুন।
  * ৪. (ঐচ্ছিক কিন্তু নিরাপদ) Project Settings -> Script Properties এ গিয়ে
  *    `API_SECRET` নামে একটি শক্তিশালী সিক্রেট সেট করুন (Vercel এর GOOGLE_SHEET_SECRET এর সাথে মিল রেখে)।
- * ৫. Deploy -> New deployment -> Web app নির্বাচন করুন:
- *    - Execute as: Me
- *    - Who has access: Anyone
- * ৬. পাওয়া Web App URL টি Vercel এর `GOOGLE_SHEET_URL` এ যোগ করুন।
+ * ৫. আগের Web App URL ও deployment ধরে রাখতে:
+ *    Deploy -> Manage deployments -> Edit (পেন্সিল) -> Version: New version -> Deploy।
+ *    নতুন deployment তৈরি করবেন না।
+ * ৬. আগের Web App URL এবং API_SECRET অপরিবর্তিত রাখুন।
  */
 
 var SHEET_SCHEMAS = {
