@@ -57,7 +57,8 @@ var SHEET_SCHEMAS = {
   ],
   messages: ["id", "name", "email", "message", "createdAt"],
   settings: ["key", "value"],
-  admin_users: ["id", "username", "passwordHash", "createdAt"],
+  admin_users: ["id", "username", "passwordHash", "role", "createdAt"],
+  recycle_bin: ["id", "tableName", "recordId", "label", "payload", "deletedBy", "deletedAt"],
   admin_sessions: ["tokenHash", "userId", "username", "expiresAt", "createdAt"]
 };
 
