@@ -341,6 +341,7 @@ export async function updateMember(
   const members = await readTable("members", true);
   const idx = members.findIndex((m) => m.id === id);
   if (idx === -1) return null;
+  await archiveDeletedRecord("members", members[idx] as unknown as Record<string, unknown>, "edit-backup");
   const updated: Member = {
     ...members[idx],
     ...patch,
@@ -377,7 +378,11 @@ export async function restoreRecycleBinItem(id: string): Promise<boolean> {
   const table = item.tableName as "members" | "committees" | "committee_members" | "events" | "notices" | "notifications" | "donations" | "messages";
   const rows = await readTable(table, true) as unknown as Record<string, unknown>[];
   const record = JSON.parse(item.payload) as Record<string, unknown>;
-  if (!rows.some((row) => String(row.id) === item.recordId)) await writeTable(table, [...rows, record] as never);
+  const existingIndex = rows.findIndex((row) => String(row.id) === item.recordId);
+  const restoredRows = existingIndex < 0
+    ? [...rows, record]
+    : rows.map((row, index) => index === existingIndex ? record : row);
+  await writeTable(table, restoredRows as never);
   await writeTable("recycle_bin", bin.filter((entry) => entry.id !== id));
   return true;
 }
@@ -457,6 +462,7 @@ export async function updateCommittee(
   const rows = await readTable("committees", true);
   const index = rows.findIndex((item) => item.id === id);
   if (index < 0) return null;
+  await archiveDeletedRecord("committees", rows[index] as unknown as Record<string, unknown>, "edit-backup");
   const updated = { ...rows[index], ...patch };
   const next = [...rows]; next[index] = updated;
   await writeTable("committees", next);
@@ -531,6 +537,7 @@ export async function updateCommitteeMember(
   const all = await readTable("committee_members", true);
   const idx = all.findIndex((item) => item.id === id);
   if (idx === -1) return null;
+  await archiveDeletedRecord("committee_members", all[idx] as unknown as Record<string, unknown>, "edit-backup");
   const updated = {
     ...all[idx],
     ...(patch.position !== undefined ? { position: patch.position } : {}),
