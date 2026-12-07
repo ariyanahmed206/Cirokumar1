@@ -121,6 +121,7 @@ export interface AdminSessionStatus {
   ephemeral?: boolean;
   sheetsAuthError?: boolean;
   username?: string;
+  role?: AdminRole;
 }
 
 export interface StoragePayload {
