@@ -3,6 +3,8 @@ import fs from "fs";
 import path from "path";
 import { neon } from "@neondatabase/serverless";
 import type {
+  AdminAccountStatus,
+  AdminRole,
   AdminUserSummary,
   AppNotification,
   ClubEvent,
@@ -12,6 +14,8 @@ import type {
   Donation,
   Member,
   Notice,
+  RecycleBinEntityType,
+  RecycleBinItem,
   SiteSettings,
   StoragePayload,
 } from "../src/types";
@@ -28,11 +32,17 @@ import {
 
 export { hasSheetsAuthError, SheetsAuthError };
 
-let sheetsAuthWarned = false;
-
 export type StorageBackend = "sheets" | "neon" | "json";
 
+export interface SessionActor {
+  userId: string;
+  username: string;
+  role: AdminRole;
+}
+
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_SNAPSHOT_JSON_CHARS = 46_000;
+let sheetsAuthWarned = false;
 
 export function getActiveBackend(): StorageBackend {
   if (isSheetsEnabled()) return "sheets";
@@ -92,6 +102,54 @@ export function generateId(prefix: string): string {
   return `${prefix}-${crypto.randomBytes(6).toString("hex")}`;
 }
 
+// --- Backward-compatible row normalizers ---
+
+function normalizeAdminUser(
+  raw: Partial<StoragePayload["admin_users"][number]>
+): StoragePayload["admin_users"][number] {
+  return {
+    id: String(raw.id || ""),
+    username: String(raw.username || ""),
+    passwordHash: String(raw.passwordHash || ""),
+    role: raw.role === "moderator" ? "moderator" : "admin",
+    status: raw.status === "revoked" ? "revoked" : "active",
+    createdAt: String(raw.createdAt || new Date().toISOString()),
+  };
+}
+
+function normalizeAdminSession(
+  raw: Partial<StoragePayload["admin_sessions"][number]>
+): StoragePayload["admin_sessions"][number] {
+  return {
+    tokenHash: String(raw.tokenHash || ""),
+    userId: String(raw.userId || ""),
+    username: String(raw.username || ""),
+    role: raw.role === "moderator" ? "moderator" : "admin",
+    expiresAt: String(raw.expiresAt || ""),
+    createdAt: String(raw.createdAt || new Date().toISOString()),
+  };
+}
+
+function serializeSnapshotSafely(snapshot: Record<string, unknown>): string {
+  const raw = JSON.stringify(snapshot);
+  if (raw.length <= MAX_SNAPSHOT_JSON_CHARS) return raw;
+  // Strip inline base64 photo payloads only if snapshot would exceed Google Sheets 50k cell limit
+  const trimmed = JSON.parse(raw) as Record<string, unknown>;
+  const stripBigPhoto = (obj: unknown) => {
+    if (!obj || typeof obj !== "object") return;
+    const rec = obj as Record<string, unknown>;
+    if (typeof rec.photo === "string" && rec.photo.startsWith("data:") && rec.photo.length > 2000) {
+      rec.photo = "";
+    }
+  };
+  stripBigPhoto(trimmed.record);
+  if (Array.isArray(trimmed.committeeMembers)) {
+    trimmed.committeeMembers.forEach(stripBigPhoto);
+  }
+  const second = JSON.stringify(trimmed);
+  return second.length <= MAX_SNAPSHOT_JSON_CHARS ? second : JSON.stringify({ truncated: true });
+}
+
 // --- Local JSON store ---
 
 function readJsonStore(): StoragePayload {
@@ -116,8 +174,13 @@ function readJsonStore(): StoragePayload {
       donations: Array.isArray(raw.donations) ? raw.donations : [],
       messages: Array.isArray(raw.messages) ? raw.messages : [],
       settings: Array.isArray(raw.settings) ? raw.settings : seed.settings,
-      admin_users: Array.isArray(raw.admin_users) ? raw.admin_users : [],
-      admin_sessions: Array.isArray(raw.admin_sessions) ? raw.admin_sessions : [],
+      admin_users: Array.isArray(raw.admin_users)
+        ? raw.admin_users.map(normalizeAdminUser)
+        : [],
+      admin_sessions: Array.isArray(raw.admin_sessions)
+        ? raw.admin_sessions.map(normalizeAdminSession)
+        : [],
+      recycle_bin: Array.isArray(raw.recycle_bin) ? raw.recycle_bin : [],
     };
   } catch {
     const initial = buildInitialSeedPayload();
@@ -151,14 +214,17 @@ async function ensureNeonSchema(): Promise<void> {
   const existing = (await sql.query(`SELECT table_name FROM app_tables`)) as {
     table_name: string;
   }[];
-  if (existing.length === 0) {
-    const seed = buildInitialSeedPayload();
-    for (const key of Object.keys(seed) as (keyof StoragePayload)[]) {
+  const existingNames = new Set(existing.map((r) => r.table_name));
+  const seed = buildInitialSeedPayload();
+  // Backward-compatible migration: insert only missing tables (e.g. recycle_bin) without touching old data
+  for (const key of Object.keys(seed) as (keyof StoragePayload)[]) {
+    if (!existingNames.has(key)) {
+      const value = existing.length === 0 ? seed[key] : key === "recycle_bin" ? [] : seed[key];
       await sql.query(
         `INSERT INTO app_tables (table_name, payload, updated_at)
          VALUES ($1, $2::jsonb, NOW())
          ON CONFLICT (table_name) DO NOTHING`,
-        [key, JSON.stringify(seed[key])]
+        [key, JSON.stringify(value)]
       );
     }
   }
@@ -179,7 +245,16 @@ async function readNeonTable<K extends keyof StoragePayload>(
     await writeNeonTable(table, fallback);
     return fallback;
   }
-  return rows[0].payload;
+  const data = rows[0].payload;
+  if (table === "admin_users") {
+    return (data as StoragePayload["admin_users"]).map(normalizeAdminUser) as StoragePayload[K];
+  }
+  if (table === "admin_sessions") {
+    return (data as StoragePayload["admin_sessions"]).map(
+      normalizeAdminSession
+    ) as StoragePayload[K];
+  }
+  return data;
 }
 
 async function writeNeonTable<K extends keyof StoragePayload>(
@@ -263,6 +338,168 @@ async function writeTable<K extends keyof StoragePayload>(
   const current = readJsonStore();
   current[table] = rows;
   writeJsonStore(current);
+}
+
+// --- Recycle Bin helpers ---
+
+async function pushToRecycleBin(input: {
+  entityType: RecycleBinEntityType;
+  entityId: string;
+  title: string;
+  snapshot: Record<string, unknown>;
+  actor: SessionActor;
+}): Promise<RecycleBinItem> {
+  const current = await readTable("recycle_bin", true);
+  const item: RecycleBinItem = {
+    id: generateId("bin"),
+    entityType: input.entityType,
+    entityId: input.entityId,
+    title: input.title.slice(0, 180),
+    dataJson: serializeSnapshotSafely(input.snapshot),
+    deletedBy: input.actor.username,
+    deletedByRole: input.actor.role,
+    deletedAt: new Date().toISOString(),
+  };
+  await writeTable("recycle_bin", [item, ...current]);
+  return item;
+}
+
+export async function listRecycleBin(): Promise<RecycleBinItem[]> {
+  const rows = await readTable("recycle_bin", true);
+  return [...rows].sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
+}
+
+export async function permanentDeleteRecycleBinItem(binId: string): Promise<boolean> {
+  const rows = await readTable("recycle_bin", true);
+  const next = rows.filter((r) => r.id !== binId);
+  if (next.length === rows.length) return false;
+  await writeTable("recycle_bin", next);
+  return true;
+}
+
+export async function emptyRecycleBin(): Promise<void> {
+  await writeTable("recycle_bin", []);
+}
+
+export async function restoreRecycleBinItem(
+  binId: string
+): Promise<{ restoredType: RecycleBinEntityType; title: string } | null> {
+  const rows = await readTable("recycle_bin", true);
+  const item = rows.find((r) => r.id === binId);
+  if (!item) return null;
+
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(item.dataJson) as Record<string, unknown>;
+  } catch {
+    throw new Error("রিস্টোর ডেটা ক্ষতিগ্রস্ত হয়েছে।");
+  }
+  if (parsed.truncated || !parsed.record) {
+    throw new Error("এই আইটেমটির পূর্ণ ডেটা সংরক্ষিত নেই।");
+  }
+
+  switch (item.entityType) {
+    case "member": {
+      const rec = parsed.record as Member;
+      const members = await readTable("members", true);
+      if (!members.some((m) => m.id === rec.id)) {
+        await writeTable("members", [...members, rec]);
+      }
+      const linkedCm = Array.isArray(parsed.committeeMembers)
+        ? (parsed.committeeMembers as StoragePayload["committee_members"])
+        : [];
+      if (linkedCm.length > 0) {
+        const committees = await readTable("committees", true);
+        const validComIds = new Set(committees.map((c) => c.id));
+        const allCm = await readTable("committee_members", true);
+        const existingIds = new Set(allCm.map((x) => x.id));
+        const toRestore = linkedCm.filter(
+          (x) => validComIds.has(x.committeeId) && !existingIds.has(x.id)
+        );
+        if (toRestore.length > 0) {
+          await writeTable("committee_members", [...allCm, ...toRestore]);
+        }
+      }
+      break;
+    }
+    case "committee": {
+      const rec = parsed.record as StoragePayload["committees"][number];
+      const committees = await readTable("committees", true);
+      if (!committees.some((c) => c.id === rec.id)) {
+        await writeTable("committees", [...committees, rec]);
+      }
+      const linkedCm = Array.isArray(parsed.committeeMembers)
+        ? (parsed.committeeMembers as StoragePayload["committee_members"])
+        : [];
+      if (linkedCm.length > 0) {
+        const allCm = await readTable("committee_members", true);
+        const existingIds = new Set(allCm.map((x) => x.id));
+        const toRestore = linkedCm.filter((x) => !existingIds.has(x.id));
+        if (toRestore.length > 0) {
+          await writeTable("committee_members", [...allCm, ...toRestore]);
+        }
+      }
+      break;
+    }
+    case "committee_member": {
+      const rec = parsed.record as StoragePayload["committee_members"][number];
+      const committees = await readTable("committees", true);
+      if (!committees.some((c) => c.id === rec.committeeId)) {
+        throw new Error("মূল কমিটি মুছে ফেলা আছে। আগে কমিটিটি রিস্টোর করুন।");
+      }
+      const allCm = await readTable("committee_members", true);
+      if (!allCm.some((x) => x.id === rec.id)) {
+        await writeTable("committee_members", [...allCm, rec]);
+      }
+      break;
+    }
+    case "event": {
+      const rec = parsed.record as ClubEvent;
+      const list = await readTable("events", true);
+      if (!list.some((x) => x.id === rec.id)) {
+        await writeTable("events", [rec, ...list]);
+      }
+      break;
+    }
+    case "notice": {
+      const rec = parsed.record as Notice;
+      const list = await readTable("notices", true);
+      if (!list.some((x) => x.id === rec.id)) {
+        await writeTable("notices", [rec, ...list]);
+      }
+      break;
+    }
+    case "notification": {
+      const rec = parsed.record as AppNotification;
+      const list = await readTable("notifications", true);
+      if (!list.some((x) => x.id === rec.id)) {
+        await writeTable("notifications", [rec, ...list]);
+      }
+      break;
+    }
+    case "donation": {
+      const rec = parsed.record as Donation;
+      const list = await readTable("donations", true);
+      if (!list.some((x) => x.id === rec.id)) {
+        await writeTable("donations", [rec, ...list]);
+      }
+      break;
+    }
+    case "message": {
+      const rec = parsed.record as ContactMessage;
+      const list = await readTable("messages", true);
+      if (!list.some((x) => x.id === rec.id)) {
+        await writeTable("messages", [rec, ...list]);
+      }
+      break;
+    }
+  }
+
+  await writeTable(
+    "recycle_bin",
+    rows.filter((r) => r.id !== binId)
+  );
+  return { restoredType: item.entityType, title: item.title };
 }
 
 // --- Domain helpers ---
@@ -352,15 +589,31 @@ export async function updateMember(
   return updated;
 }
 
-export async function deleteMember(id: string): Promise<boolean> {
+export async function deleteMember(id: string, actor: SessionActor): Promise<boolean> {
   const members = await readTable("members", true);
-  const next = members.filter((m) => m.id !== id);
-  if (next.length === members.length) return false;
-  await writeTable("members", next);
+  const target = members.find((m) => m.id === id);
+  if (!target) return false;
+
   const cm = await readTable("committee_members", true);
-  const filteredCm = cm.filter((item) => item.memberId !== id);
-  if (filteredCm.length !== cm.length) {
-    await writeTable("committee_members", filteredCm);
+  const linkedCm = cm.filter((item) => item.memberId === id);
+
+  await pushToRecycleBin({
+    entityType: "member",
+    entityId: target.id,
+    title: `${target.name} (#${target.memberNumber})`,
+    snapshot: { record: target, committeeMembers: linkedCm },
+    actor,
+  });
+
+  await writeTable(
+    "members",
+    members.filter((m) => m.id !== id)
+  );
+  if (linkedCm.length > 0) {
+    await writeTable(
+      "committee_members",
+      cm.filter((item) => item.memberId !== id)
+    );
   }
   return true;
 }
@@ -411,16 +664,50 @@ export async function createCommittee(name: string, description: string): Promis
   return { ...created, members: [] };
 }
 
-export async function deleteCommittee(id: string): Promise<boolean> {
+export async function updateCommittee(
+  id: string,
+  patch: { name?: string; description?: string }
+): Promise<Omit<Committee, "members"> | null> {
   const committees = await readTable("committees", true);
-  const next = committees.filter((c) => c.id !== id);
-  if (next.length === committees.length) return false;
+  const idx = committees.findIndex((c) => c.id === id);
+  if (idx === -1) return null;
+  const updated = {
+    ...committees[idx],
+    ...(patch.name !== undefined ? { name: patch.name } : {}),
+    ...(patch.description !== undefined ? { description: patch.description } : {}),
+  };
+  const next = [...committees];
+  next[idx] = updated;
   await writeTable("committees", next);
+  return updated;
+}
+
+export async function deleteCommittee(id: string, actor: SessionActor): Promise<boolean> {
+  const committees = await readTable("committees", true);
+  const target = committees.find((c) => c.id === id);
+  if (!target) return false;
+
   const cm = await readTable("committee_members", true);
+  const linkedCm = cm.filter((item) => item.committeeId === id);
+
+  await pushToRecycleBin({
+    entityType: "committee",
+    entityId: target.id,
+    title: `${target.name} (${linkedCm.length} সদস্য)`,
+    snapshot: { record: target, committeeMembers: linkedCm },
+    actor,
+  });
+
   await writeTable(
-    "committee_members",
-    cm.filter((item) => item.committeeId !== id)
+    "committees",
+    committees.filter((c) => c.id !== id)
   );
+  if (linkedCm.length > 0) {
+    await writeTable(
+      "committee_members",
+      cm.filter((item) => item.committeeId !== id)
+    );
+  }
   return true;
 }
 
@@ -452,6 +739,53 @@ export async function addCommitteeMember(input: {
   return created;
 }
 
+export async function bulkAddCommitteeMembers(
+  committeeId: string,
+  items: { memberId: string; position: string }[]
+): Promise<{ added: number; skipped: number }> {
+  const [committees, members, allCm] = await Promise.all([
+    readTable("committees", true),
+    readTable("members", true),
+    readTable("committee_members", true),
+  ]);
+  if (!committees.some((c) => c.id === committeeId)) {
+    throw new Error("কমিটি পাওয়া যায়নি।");
+  }
+  const memberMap = new Map(members.map((m) => [m.id, m]));
+  const inCommittee = allCm.filter((cm) => cm.committeeId === committeeId);
+  const existingMemberIds = new Set(inCommittee.map((cm) => cm.memberId).filter(Boolean));
+  let maxOrder = inCommittee.reduce((m, item) => Math.max(m, item.orderIndex || 0), 0);
+
+  const toAppend: StoragePayload["committee_members"] = [];
+  let skipped = 0;
+  const now = new Date().toISOString();
+
+  for (const item of items) {
+    const linked = memberMap.get(item.memberId);
+    if (!linked || existingMemberIds.has(item.memberId)) {
+      skipped += 1;
+      continue;
+    }
+    existingMemberIds.add(item.memberId);
+    maxOrder += 1;
+    toAppend.push({
+      id: generateId("cm"),
+      committeeId,
+      memberId: linked.id,
+      name: linked.name,
+      position: item.position,
+      photo: linked.photo || "",
+      orderIndex: maxOrder,
+      createdAt: now,
+    });
+  }
+
+  if (toAppend.length > 0) {
+    await writeTable("committee_members", [...allCm, ...toAppend]);
+  }
+  return { added: toAppend.length, skipped };
+}
+
 export async function updateCommitteeMember(
   id: string,
   patch: { position?: string; name?: string }
@@ -470,11 +804,26 @@ export async function updateCommitteeMember(
   return updated;
 }
 
-export async function deleteCommitteeMember(id: string): Promise<boolean> {
+export async function deleteCommitteeMember(
+  id: string,
+  actor: SessionActor
+): Promise<boolean> {
   const all = await readTable("committee_members", true);
-  const next = all.filter((item) => item.id !== id);
-  if (next.length === all.length) return false;
-  await writeTable("committee_members", next);
+  const target = all.find((item) => item.id === id);
+  if (!target) return false;
+
+  await pushToRecycleBin({
+    entityType: "committee_member",
+    entityId: target.id,
+    title: `${target.name} (${target.position})`,
+    snapshot: { record: target },
+    actor,
+  });
+
+  await writeTable(
+    "committee_members",
+    all.filter((item) => item.id !== id)
+  );
   return true;
 }
 
@@ -496,11 +845,23 @@ export async function createEvent(
   return created;
 }
 
-export async function deleteEvent(id: string): Promise<boolean> {
+export async function deleteEvent(id: string, actor: SessionActor): Promise<boolean> {
   const rows = await readTable("events", true);
-  const next = rows.filter((r) => r.id !== id);
-  if (next.length === rows.length) return false;
-  await writeTable("events", next);
+  const target = rows.find((r) => r.id === id);
+  if (!target) return false;
+
+  await pushToRecycleBin({
+    entityType: "event",
+    entityId: target.id,
+    title: target.title,
+    snapshot: { record: target },
+    actor,
+  });
+
+  await writeTable(
+    "events",
+    rows.filter((r) => r.id !== id)
+  );
   return true;
 }
 
@@ -522,11 +883,23 @@ export async function createNotice(
   return created;
 }
 
-export async function deleteNotice(id: string): Promise<boolean> {
+export async function deleteNotice(id: string, actor: SessionActor): Promise<boolean> {
   const rows = await readTable("notices", true);
-  const next = rows.filter((r) => r.id !== id);
-  if (next.length === rows.length) return false;
-  await writeTable("notices", next);
+  const target = rows.find((r) => r.id === id);
+  if (!target) return false;
+
+  await pushToRecycleBin({
+    entityType: "notice",
+    entityId: target.id,
+    title: target.title,
+    snapshot: { record: target },
+    actor,
+  });
+
+  await writeTable(
+    "notices",
+    rows.filter((r) => r.id !== id)
+  );
   return true;
 }
 
@@ -548,11 +921,23 @@ export async function createNotification(
   return created;
 }
 
-export async function deleteNotification(id: string): Promise<boolean> {
+export async function deleteNotification(id: string, actor: SessionActor): Promise<boolean> {
   const rows = await readTable("notifications", true);
-  const next = rows.filter((r) => r.id !== id);
-  if (next.length === rows.length) return false;
-  await writeTable("notifications", next);
+  const target = rows.find((r) => r.id === id);
+  if (!target) return false;
+
+  await pushToRecycleBin({
+    entityType: "notification",
+    entityId: target.id,
+    title: target.title,
+    snapshot: { record: target },
+    actor,
+  });
+
+  await writeTable(
+    "notifications",
+    rows.filter((r) => r.id !== id)
+  );
   return true;
 }
 
@@ -586,11 +971,23 @@ export async function verifyDonation(id: string): Promise<Donation | null> {
   return updated;
 }
 
-export async function deleteDonation(id: string): Promise<boolean> {
+export async function deleteDonation(id: string, actor: SessionActor): Promise<boolean> {
   const rows = await readTable("donations", true);
-  const next = rows.filter((r) => r.id !== id);
-  if (next.length === rows.length) return false;
-  await writeTable("donations", next);
+  const target = rows.find((r) => r.id === id);
+  if (!target) return false;
+
+  await pushToRecycleBin({
+    entityType: "donation",
+    entityId: target.id,
+    title: `${target.donorName} — ৳${target.amount} (${target.method})`,
+    snapshot: { record: target },
+    actor,
+  });
+
+  await writeTable(
+    "donations",
+    rows.filter((r) => r.id !== id)
+  );
   return true;
 }
 
@@ -612,11 +1009,23 @@ export async function createMessage(
   return created;
 }
 
-export async function deleteMessage(id: string): Promise<boolean> {
+export async function deleteMessage(id: string, actor: SessionActor): Promise<boolean> {
   const rows = await readTable("messages", true);
-  const next = rows.filter((r) => r.id !== id);
-  if (next.length === rows.length) return false;
-  await writeTable("messages", next);
+  const target = rows.find((r) => r.id === id);
+  if (!target) return false;
+
+  await pushToRecycleBin({
+    entityType: "message",
+    entityId: target.id,
+    title: `${target.name}${target.email ? ` (${target.email})` : ""}`,
+    snapshot: { record: target },
+    actor,
+  });
+
+  await writeTable(
+    "messages",
+    rows.filter((r) => r.id !== id)
+  );
   return true;
 }
 
@@ -643,68 +1052,166 @@ export async function updateSettings(patch: Partial<SiteSettings>): Promise<Site
   return next;
 }
 
-// --- Admin Auth & Sessions ---
+// --- Admin / Moderator Auth, RBAC & Sessions ---
 
 export async function listAdminUsers(): Promise<AdminUserSummary[]> {
-  const rows = await readTable("admin_users");
+  const rows = (await readTable("admin_users", true)).map(normalizeAdminUser);
   return rows.map((u) => ({
     id: u.id,
     username: u.username,
+    role: u.role,
+    status: u.status,
     createdAt: u.createdAt,
   }));
 }
 
 export async function hasAnyAdminUser(): Promise<boolean> {
-  const rows = await readTable("admin_users");
-  return rows.length > 0;
+  const rows = (await readTable("admin_users")).map(normalizeAdminUser);
+  return rows.some((u) => u.status === "active" && u.role === "admin");
 }
 
 export async function upsertAdminUserPassword(
   username: string,
-  plainPassword: string
-): Promise<{ id: string; username: string }> {
-  const rows = await readTable("admin_users", true);
+  plainPassword: string,
+  forceRole?: AdminRole
+): Promise<{ id: string; username: string; role: AdminRole }> {
+  const rows = (await readTable("admin_users", true)).map(normalizeAdminUser);
   const normalized = username.trim().toLowerCase();
   const idx = rows.findIndex((u) => u.username.trim().toLowerCase() === normalized);
   const passwordHash = hashPassword(plainPassword);
   if (idx !== -1) {
-    const updated = { ...rows[idx], passwordHash };
+    const updated = {
+      ...rows[idx],
+      passwordHash,
+      ...(forceRole ? { role: forceRole, status: "active" as AdminAccountStatus } : {}),
+    };
     const next = [...rows];
     next[idx] = updated;
     await writeTable("admin_users", next);
-    return { id: updated.id, username: updated.username };
+    return { id: updated.id, username: updated.username, role: updated.role };
   }
   const created = {
     id: generateId("adm"),
     username: username.trim(),
     passwordHash,
+    role: forceRole || ("admin" as AdminRole),
+    status: "active" as AdminAccountStatus,
     createdAt: new Date().toISOString(),
   };
   await writeTable("admin_users", [...rows, created]);
-  return { id: created.id, username: created.username };
+  return { id: created.id, username: created.username, role: created.role };
 }
 
 export async function createAdminUser(
   username: string,
-  plainPassword: string
+  plainPassword: string,
+  role: AdminRole = "admin"
 ): Promise<AdminUserSummary> {
-  const rows = await readTable("admin_users", true);
+  const rows = (await readTable("admin_users", true)).map(normalizeAdminUser);
   const normalized = username.trim().toLowerCase();
   if (rows.some((u) => u.username.trim().toLowerCase() === normalized)) {
-    throw new Error("এই ইউজারনেম ইতিমধ্যে ব্যবহৃত হয়েছে");
+    throw new Error("এই ইউজারনেম ইতিমধ্যে ব্যবহৃত হয়েছে।");
   }
   const created = {
     id: generateId("adm"),
     username: username.trim(),
     passwordHash: hashPassword(plainPassword),
+    role: role === "moderator" ? ("moderator" as AdminRole) : ("admin" as AdminRole),
+    status: "active" as AdminAccountStatus,
     createdAt: new Date().toISOString(),
   };
   await writeTable("admin_users", [...rows, created]);
-  return { id: created.id, username: created.username, createdAt: created.createdAt };
+  return {
+    id: created.id,
+    username: created.username,
+    role: created.role,
+    status: created.status,
+    createdAt: created.createdAt,
+  };
+}
+
+export async function revokeUserSessions(userId: string): Promise<void> {
+  const sessions = (await readTable("admin_sessions", true)).map(normalizeAdminSession);
+  const now = Date.now();
+  const remaining = sessions.filter(
+    (s) => s.userId !== userId && new Date(s.expiresAt).getTime() > now
+  );
+  await writeTable("admin_sessions", remaining);
+}
+
+export async function updateAdminUser(
+  id: string,
+  patch: { role?: AdminRole; status?: AdminAccountStatus },
+  currentUserId: string
+): Promise<AdminUserSummary> {
+  const rows = (await readTable("admin_users", true)).map(normalizeAdminUser);
+  const idx = rows.findIndex((u) => u.id === id);
+  if (idx === -1) {
+    throw new Error("ব্যবহারকারী পাওয়া যায়নি।");
+  }
+  const target = rows[idx];
+  const nextRole = patch.role ?? target.role;
+  const nextStatus = patch.status ?? target.status;
+
+  if (target.id === currentUserId && (nextStatus === "revoked" || nextRole !== "admin")) {
+    throw new Error("আপনি নিজের অ্যাডমিন অনুমতি বাতিল বা কমাতে পারবেন না।");
+  }
+
+  const activeAdminsAfter = rows.filter((u) => {
+    const r = u.id === id ? nextRole : u.role;
+    const s = u.id === id ? nextStatus : u.status;
+    return r === "admin" && s === "active";
+  }).length;
+
+  if (activeAdminsAfter < 1) {
+    throw new Error("অন্তত একজন সক্রিয় অ্যাডমিন থাকতে হবে।");
+  }
+
+  const updated = { ...target, role: nextRole, status: nextStatus };
+  const next = [...rows];
+  next[idx] = updated;
+  await writeTable("admin_users", next);
+
+  if (nextStatus === "revoked" || nextRole !== target.role) {
+    await revokeUserSessions(target.id);
+  }
+
+  return {
+    id: updated.id,
+    username: updated.username,
+    role: updated.role,
+    status: updated.status,
+    createdAt: updated.createdAt,
+  };
+}
+
+export async function deleteAdminUser(
+  id: string,
+  currentUserId: string
+): Promise<boolean> {
+  const rows = (await readTable("admin_users", true)).map(normalizeAdminUser);
+  const target = rows.find((u) => u.id === id);
+  if (!target) return false;
+
+  if (target.id === currentUserId) {
+    throw new Error("আপনি নিজের লগইন করা অ্যাকাউন্ট মুছে ফেলতে পারবেন না।");
+  }
+
+  const remaining = rows.filter((u) => u.id !== id);
+  const activeAdminsLeft = remaining.filter(
+    (u) => u.role === "admin" && u.status === "active"
+  ).length;
+  if (activeAdminsLeft < 1) {
+    throw new Error("সর্বশেষ সক্রিয় অ্যাডমিন অ্যাকাউন্ট মুছে ফেলা যাবে না।");
+  }
+
+  await writeTable("admin_users", remaining);
+  await revokeUserSessions(target.id);
+  return true;
 }
 
 export async function findAdminByUsername(username: string) {
-  const rows = await readTable("admin_users", true);
+  const rows = (await readTable("admin_users", true)).map(normalizeAdminUser);
   const normalized = username.trim().toLowerCase();
   return rows.find((u) => u.username.trim().toLowerCase() === normalized) || null;
 }
@@ -715,19 +1222,23 @@ function getStatelessSigningKey(): Buffer | null {
   return crypto.createHash("sha256").update(`chirakumar-session:${secret}`).digest();
 }
 
-function createSignedStatelessToken(userId: string, username: string, expMs: number): string | null {
+function createSignedStatelessToken(
+  userId: string,
+  username: string,
+  role: AdminRole,
+  expMs: number
+): string | null {
   const key = getStatelessSigningKey();
   if (!key) return null;
-  const payload = Buffer.from(JSON.stringify({ u: userId, n: username, e: expMs }), "utf8").toString(
-    "base64url"
-  );
+  const payload = Buffer.from(
+    JSON.stringify({ u: userId, n: username, r: role, e: expMs }),
+    "utf8"
+  ).toString("base64url");
   const sig = crypto.createHmac("sha256", key).update(payload).digest("base64url");
   return `v1.${payload}.${sig}`;
 }
 
-function verifySignedStatelessToken(
-  token: string
-): { userId: string; username: string } | null {
+function verifySignedStatelessToken(token: string): SessionActor | null {
   if (!token.startsWith("v1.")) return null;
   const key = getStatelessSigningKey();
   if (!key) return null;
@@ -740,31 +1251,41 @@ function verifySignedStatelessToken(
     const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as {
       u?: string;
       n?: string;
+      r?: string;
       e?: number;
     };
     if (!parsed.u || !parsed.n || !parsed.e || parsed.e <= Date.now()) return null;
-    return { userId: parsed.u, username: parsed.n };
+    return {
+      userId: parsed.u,
+      username: parsed.n,
+      role: parsed.r === "moderator" ? "moderator" : "admin",
+    };
   } catch {
     return null;
   }
 }
 
-export async function createAdminSession(userId: string, username: string): Promise<string> {
+export async function createAdminSession(
+  userId: string,
+  username: string,
+  role: AdminRole = "admin"
+): Promise<string> {
   const now = Date.now();
   const expMs = now + SESSION_TTL_MS;
   const isEphemeralVercel =
     Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) &&
     getActiveBackend() === "json";
   const rawToken =
-    (isEphemeralVercel && createSignedStatelessToken(userId, username, expMs)) ||
+    (isEphemeralVercel && createSignedStatelessToken(userId, username, role, expMs)) ||
     crypto.randomBytes(32).toString("hex");
   const tokenHash = hashToken(rawToken);
-  const sessions = await readTable("admin_sessions", true);
+  const sessions = (await readTable("admin_sessions", true)).map(normalizeAdminSession);
   const valid = sessions.filter((s) => new Date(s.expiresAt).getTime() > now);
   valid.push({
     tokenHash,
     userId,
     username,
+    role,
     expiresAt: new Date(expMs).toISOString(),
     createdAt: new Date(now).toISOString(),
   });
@@ -774,24 +1295,41 @@ export async function createAdminSession(userId: string, username: string): Prom
 
 export async function validateAdminSession(
   rawToken: string | undefined
-): Promise<{ userId: string; username: string } | null> {
+): Promise<SessionActor | null> {
   if (!rawToken || rawToken.length < 32) return null;
   const targetHash = hashToken(rawToken);
-  const sessions = await readTable("admin_sessions");
+  const [rawSessions, rawUsers] = await Promise.all([
+    readTable("admin_sessions"),
+    readTable("admin_users"),
+  ]);
+  const sessions = rawSessions.map(normalizeAdminSession);
+  const users = rawUsers.map(normalizeAdminUser);
   const now = Date.now();
   const match = sessions.find(
     (s) =>
       timingSafeStringEqual(s.tokenHash, targetHash) &&
       new Date(s.expiresAt).getTime() > now
   );
+
   if (match) {
-    return { userId: match.userId, username: match.username };
+    const liveUser = users.find((u) => u.id === match.userId);
+    if (!liveUser || liveUser.status !== "active") {
+      return null;
+    }
+    return { userId: liveUser.id, username: liveUser.username, role: liveUser.role };
   }
+
   if (
     Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) &&
     getActiveBackend() === "json"
   ) {
-    return verifySignedStatelessToken(rawToken);
+    const stateless = verifySignedStatelessToken(rawToken);
+    if (!stateless) return null;
+    const liveUser = users.find((u) => u.id === stateless.userId);
+    if (liveUser && liveUser.status !== "active") return null;
+    return liveUser
+      ? { userId: liveUser.id, username: liveUser.username, role: liveUser.role }
+      : stateless;
   }
   return null;
 }
@@ -799,7 +1337,7 @@ export async function validateAdminSession(
 export async function deleteAdminSession(rawToken: string | undefined): Promise<void> {
   if (!rawToken) return;
   const targetHash = hashToken(rawToken);
-  const sessions = await readTable("admin_sessions", true);
+  const sessions = (await readTable("admin_sessions", true)).map(normalizeAdminSession);
   const now = Date.now();
   const remaining = sessions.filter(
     (s) =>

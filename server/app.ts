@@ -1,6 +1,8 @@
 import express, { type NextFunction, type Request, type Response } from "express";
+import type { AdminAccountStatus, AdminRole } from "../src/types";
 import {
   addCommitteeMember,
+  bulkAddCommitteeMembers,
   createAdminSession,
   createAdminUser,
   createCommittee,
@@ -11,6 +13,7 @@ import {
   createNotice,
   createNotification,
   deleteAdminSession,
+  deleteAdminUser,
   deleteCommittee,
   deleteCommitteeMember,
   deleteDonation,
@@ -19,6 +22,7 @@ import {
   deleteMessage,
   deleteNotice,
   deleteNotification,
+  emptyRecycleBin,
   findAdminByUsername,
   getActiveBackend,
   getCommitteeById,
@@ -34,9 +38,15 @@ import {
   listMessages,
   listNotices,
   listNotifications,
+  listRecycleBin,
+  permanentDeleteRecycleBinItem,
+  restoreRecycleBinItem,
+  type SessionActor,
   SheetsAuthError,
   stripPrivateMemberFields,
   timingSafeStringEqual,
+  updateAdminUser,
+  updateCommittee,
   updateCommitteeMember,
   updateMember,
   updateSettings,
@@ -93,19 +103,39 @@ function extractBearerToken(req: Request): string | undefined {
 }
 
 interface AuthedRequest extends Request {
-  adminUser?: { userId: string; username: string };
+  adminUser?: SessionActor;
 }
 
-async function getOptionalAdmin(req: Request) {
+async function getOptionalStaff(req: Request): Promise<SessionActor | null> {
   const token = extractBearerToken(req);
   return validateAdminSession(token);
 }
 
-async function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
+/** Allows active Admin OR active Moderator */
+async function requireStaff(req: AuthedRequest, res: Response, next: NextFunction) {
   try {
-    const session = await getOptionalAdmin(req);
+    const session = await getOptionalStaff(req);
+    if (!session) {
+      return res.status(401).json({ error: "লগইন অনুমোদন প্রয়োজন বা সেশন বাতিল হয়েছে।" });
+    }
+    req.adminUser = session;
+    return next();
+  } catch (err) {
+    return next(err);
+  }
+}
+
+/** Allows ONLY active Admin (blocks Moderator with 403 Forbidden) */
+async function requireAdminOnly(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
+    const session = await getOptionalStaff(req);
     if (!session) {
       return res.status(401).json({ error: "অ্যাডমিন অনুমোদন প্রয়োজন।" });
+    }
+    if (session.role !== "admin") {
+      return res.status(403).json({
+        error: "এই কাজটির জন্য শুধুমাত্র অ্যাডমিন অনুমতি প্রয়োজন।",
+      });
     }
     req.adminUser = session;
     return next();
@@ -161,10 +191,10 @@ app.get("/api/health", (_req, res) => {
   res.json({ ok: true });
 });
 
-// --- Admin Auth ---
+// --- Admin / Moderator Auth ---
 app.get("/api/admin/status", async (req, res, next) => {
   try {
-    const session = await getOptionalAdmin(req);
+    const session = await getOptionalStaff(req);
     const envAdmin = getEnvAdminConfig();
     const hasAdmin = await hasAnyAdminUser();
     const ephemeral =
@@ -177,6 +207,7 @@ app.get("/api/admin/status", async (req, res, next) => {
       ephemeral,
       sheetsAuthError: hasSheetsAuthError(),
       username: session?.username,
+      role: session?.role,
     });
   } catch (err) {
     next(err);
@@ -207,9 +238,9 @@ app.post(
           error: "পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।",
         });
       }
-      const created = await createAdminUser(username, password);
-      const token = await createAdminSession(created.id, created.username);
-      res.status(201).json({ token, username: created.username });
+      const created = await createAdminUser(username, password, "admin");
+      const token = await createAdminSession(created.id, created.username, "admin");
+      res.status(201).json({ token, username: created.username, role: "admin" });
     } catch (err) {
       next(err);
     }
@@ -227,26 +258,35 @@ app.post(
         return res.status(400).json({ error: "ইউজারনেম এবং পাসওয়ার্ড দিন।" });
       }
 
-      // 1. Server-side environment variable override (supports password reset via Vercel env vars)
+      // 1. Server-side environment variable override (always active admin)
       const envAdmin = getEnvAdminConfig();
       if (
         envAdmin &&
         username.toLowerCase() === envAdmin.username.toLowerCase() &&
         timingSafeStringEqual(password, envAdmin.password)
       ) {
-        const synced = await upsertAdminUserPassword(envAdmin.username, envAdmin.password);
-        const token = await createAdminSession(synced.id, synced.username);
-        return res.json({ token, username: synced.username });
+        const synced = await upsertAdminUserPassword(
+          envAdmin.username,
+          envAdmin.password,
+          "admin"
+        );
+        const token = await createAdminSession(synced.id, synced.username, "admin");
+        return res.json({ token, username: synced.username, role: "admin" });
       }
 
-      // 2. Stored scrypt admin user lookup (case-insensitive)
+      // 2. Stored scrypt admin/moderator user lookup (case-insensitive)
       const user = await findAdminByUsername(username);
       if (!user || !verifyPassword(password, user.passwordHash)) {
         return res.status(401).json({ error: "ভুল ইউজারনেম বা পাসওয়ার্ড।" });
       }
+      if (user.status === "revoked") {
+        return res.status(403).json({
+          error: "আপনার অ্যাকাউন্টের অনুমতি বাতিল করা হয়েছে। অ্যাডমিনের সাথে যোগাযোগ করুন।",
+        });
+      }
 
-      const token = await createAdminSession(user.id, user.username);
-      return res.json({ token, username: user.username });
+      const token = await createAdminSession(user.id, user.username, user.role);
+      return res.json({ token, username: user.username, role: user.role });
     } catch (err) {
       return next(err);
     }
@@ -262,19 +302,22 @@ app.post("/api/admin/logout", async (req, res, next) => {
   }
 });
 
-app.get("/api/admin/users", requireAdmin, async (_req, res, next) => {
+// Admin user management (Admin only)
+app.get("/api/admin/users", requireAdminOnly, async (_req, res, next) => {
   try {
-    const users = await listAdminUsers();
-    res.json(users);
+    res.json(await listAdminUsers());
   } catch (err) {
     next(err);
   }
 });
 
-app.post("/api/admin/users", requireAdmin, async (req, res, next) => {
+app.post("/api/admin/users", requireAdminOnly, async (req, res, next) => {
   try {
     const username = cleanText(req.body?.username, 50);
     const password = String(req.body?.password || "");
+    const rawRole = String(req.body?.role || "moderator").trim();
+    const role: AdminRole = rawRole === "admin" ? "admin" : "moderator";
+
     if (username.length < 3 || !/^[a-zA-Z0-9._-]+$/.test(username)) {
       return res.status(400).json({
         error: "ইউজারনেমে কমপক্ষে ৩টি ইংরেজি অক্ষর বা সংখ্যা দিন।",
@@ -285,7 +328,7 @@ app.post("/api/admin/users", requireAdmin, async (req, res, next) => {
         error: "পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।",
       });
     }
-    const created = await createAdminUser(username, password);
+    const created = await createAdminUser(username, password, role);
     res.status(201).json(created);
   } catch (err) {
     const message = err instanceof Error ? err.message : "তৈরি করা যায়নি";
@@ -296,9 +339,66 @@ app.post("/api/admin/users", requireAdmin, async (req, res, next) => {
   }
 });
 
+app.patch(
+  "/api/admin/users/:id",
+  requireAdminOnly,
+  async (req: AuthedRequest, res, next) => {
+    try {
+      const id = String(req.params.id || "");
+      const patch: { role?: AdminRole; status?: AdminAccountStatus } = {};
+      if (req.body?.role !== undefined) {
+        if (req.body.role !== "admin" && req.body.role !== "moderator") {
+          return res.status(400).json({ error: "অবৈধ রোল নির্বাচন করা হয়েছে।" });
+        }
+        patch.role = req.body.role;
+      }
+      if (req.body?.status !== undefined) {
+        if (req.body.status !== "active" && req.body.status !== "revoked") {
+          return res.status(400).json({ error: "অবৈধ স্ট্যাটাস নির্বাচন করা হয়েছে।" });
+        }
+        patch.status = req.body.status;
+      }
+      if (!patch.role && !patch.status) {
+        return res.status(400).json({ error: "হালনাগাদ করার মতো কোনো তথ্য নেই।" });
+      }
+      const updated = await updateAdminUser(id, patch, req.adminUser!.userId);
+      res.json(updated);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes("পাওয়া যায়নি")) return res.status(404).json({ error: msg });
+      if (msg.includes("নিজের") || msg.includes("অন্তত একজন")) {
+        return res.status(400).json({ error: msg });
+      }
+      next(err);
+    }
+  }
+);
+
+app.delete(
+  "/api/admin/users/:id",
+  requireAdminOnly,
+  async (req: AuthedRequest, res, next) => {
+    try {
+      const ok = await deleteAdminUser(
+        String(req.params.id || ""),
+        req.adminUser!.userId
+      );
+      if (!ok) return res.status(404).json({ error: "ব্যবহারকারী পাওয়া যায়নি।" });
+      res.json({ ok: true });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes("নিজের") || msg.includes("সর্বশেষ")) {
+        return res.status(400).json({ error: msg });
+      }
+      next(err);
+    }
+  }
+);
+
+// Change own password (Admin & Moderator)
 app.post(
   "/api/admin/change-password",
-  requireAdmin,
+  requireStaff,
   async (req: AuthedRequest, res, next) => {
     try {
       const currentPassword = String(req.body?.currentPassword || "");
@@ -313,6 +413,7 @@ app.post(
       const envAdmin = getEnvAdminConfig();
       const matchesEnv =
         Boolean(envAdmin) &&
+        req.adminUser!.role === "admin" &&
         username.toLowerCase() === envAdmin!.username.toLowerCase() &&
         timingSafeStringEqual(currentPassword, envAdmin!.password);
       const matchesDb = Boolean(user) && verifyPassword(currentPassword, user!.passwordHash);
@@ -327,6 +428,48 @@ app.post(
     }
   }
 );
+
+// --- Recycle Bin (Admin only) ---
+app.get("/api/recycle-bin", requireAdminOnly, async (_req, res, next) => {
+  try {
+    res.json(await listRecycleBin());
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/recycle-bin/:id/restore", requireAdminOnly, async (req, res, next) => {
+  try {
+    const result = await restoreRecycleBinItem(String(req.params.id || ""));
+    if (!result) return res.status(404).json({ error: "রিসাইকেল বিনে আইটেমটি পাওয়া যায়নি।" });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "";
+    if (msg.includes("আগে কমিটিটি") || msg.includes("ক্ষতিগ্রস্ত") || msg.includes("পূর্ণ ডেটা")) {
+      return res.status(400).json({ error: msg });
+    }
+    next(err);
+  }
+});
+
+app.delete("/api/recycle-bin/:id", requireAdminOnly, async (req, res, next) => {
+  try {
+    const ok = await permanentDeleteRecycleBinItem(String(req.params.id || ""));
+    if (!ok) return res.status(404).json({ error: "আইটেমটি পাওয়া যায়নি।" });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete("/api/recycle-bin", requireAdminOnly, async (_req, res, next) => {
+  try {
+    await emptyRecycleBin();
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
 
 // --- Upload (Serverless-safe validated data URL echo <= 48KB) ---
 app.post(
@@ -349,8 +492,9 @@ app.post(
 // --- Members ---
 app.get("/api/members", async (req, res, next) => {
   try {
-    const admin = await getOptionalAdmin(req);
-    const members = await listMembers(Boolean(admin));
+    const staff = await getOptionalStaff(req);
+    const includePrivate = staff?.role === "admin";
+    const members = await listMembers(includePrivate);
     res.json(members);
   } catch (err) {
     next(err);
@@ -359,8 +503,9 @@ app.get("/api/members", async (req, res, next) => {
 
 app.get("/api/members/:id", async (req, res, next) => {
   try {
-    const admin = await getOptionalAdmin(req);
-    const member = await getMemberById(req.params.id, Boolean(admin));
+    const staff = await getOptionalStaff(req);
+    const includePrivate = staff?.role === "admin";
+    const member = await getMemberById(req.params.id, includePrivate);
     if (!member) return res.status(404).json({ error: "সদস্য পাওয়া যায়নি।" });
     res.json(member);
   } catch (err) {
@@ -412,24 +557,25 @@ app.post(
         photoVisibility,
       });
 
-      const admin = await getOptionalAdmin(req);
-      res.status(201).json(admin ? created : stripPrivateMemberFields(created));
+      const staff = await getOptionalStaff(req);
+      res.status(201).json(staff?.role === "admin" ? created : stripPrivateMemberFields(created));
     } catch (err) {
       next(err);
     }
   }
 );
 
-app.put("/api/members/:id", requireAdmin, async (req, res, next) => {
+app.put("/api/members/:id", requireStaff, async (req: AuthedRequest, res, next) => {
   try {
     const id = String(req.params.id || "");
+    const isAdmin = req.adminUser!.role === "admin";
     const patch: Record<string, unknown> = {};
     if (req.body?.name !== undefined) {
       const name = cleanText(req.body.name, 120);
       if (name.length < 2) return res.status(400).json({ error: "সঠিক নাম লিখুন।" });
       patch.name = name;
     }
-    if (req.body?.memberNumber !== undefined) {
+    if (isAdmin && req.body?.memberNumber !== undefined) {
       patch.memberNumber = cleanText(req.body.memberNumber, 30);
     }
     if (req.body?.age !== undefined) {
@@ -442,8 +588,9 @@ app.put("/api/members/:id", requireAdmin, async (req, res, next) => {
     if (req.body?.profession !== undefined) patch.profession = cleanText(req.body.profession, 120);
     if (req.body?.area !== undefined) patch.area = cleanText(req.body.area, 120);
     if (req.body?.education !== undefined) patch.education = cleanText(req.body.education, 160);
-    if (req.body?.phone !== undefined) patch.phone = cleanText(req.body.phone, 40);
-    if (req.body?.email !== undefined) patch.email = cleanText(req.body.email, 120);
+    // Preserve private phone/email when edited by a moderator
+    if (isAdmin && req.body?.phone !== undefined) patch.phone = cleanText(req.body.phone, 40);
+    if (isAdmin && req.body?.email !== undefined) patch.email = cleanText(req.body.email, 120);
     if (req.body?.hobbies !== undefined) patch.hobbies = cleanText(req.body.hobbies, 300);
     if (req.body?.about !== undefined) patch.about = cleanText(req.body.about, 1000);
     if (req.body?.photoVisibility !== undefined) {
@@ -458,17 +605,17 @@ app.put("/api/members/:id", requireAdmin, async (req, res, next) => {
     }
     const updated = await updateMember(id, patch);
     if (!updated) return res.status(404).json({ error: "সদস্য পাওয়া যায়নি।" });
-    res.json(updated);
+    res.json(isAdmin ? updated : stripPrivateMemberFields(updated));
   } catch (err) {
     next(err);
   }
 });
 
-app.delete("/api/members/:id", requireAdmin, async (req, res, next) => {
+app.delete("/api/members/:id", requireStaff, async (req: AuthedRequest, res, next) => {
   try {
-    const ok = await deleteMember(String(req.params.id || ""));
+    const ok = await deleteMember(String(req.params.id || ""), req.adminUser!);
     if (!ok) return res.status(404).json({ error: "সদস্য পাওয়া যায়নি।" });
-    res.json({ ok: true });
+    res.json({ ok: true, movedToRecycleBin: true });
   } catch (err) {
     next(err);
   }
@@ -493,7 +640,7 @@ app.get("/api/committees/:id", async (req, res, next) => {
   }
 });
 
-app.post("/api/committees", requireAdmin, async (req, res, next) => {
+app.post("/api/committees", requireStaff, async (req, res, next) => {
   try {
     const name = cleanText(req.body?.name, 120);
     const description = cleanText(req.body?.description, 500);
@@ -504,17 +651,37 @@ app.post("/api/committees", requireAdmin, async (req, res, next) => {
   }
 });
 
-app.delete("/api/committees/:id", requireAdmin, async (req, res, next) => {
+app.put("/api/committees/:id", requireStaff, async (req, res, next) => {
   try {
-    const ok = await deleteCommittee(String(req.params.id || ""));
-    if (!ok) return res.status(404).json({ error: "কমিটি পাওয়া যায়নি।" });
-    res.json({ ok: true });
+    const id = String(req.params.id || "");
+    const patch: { name?: string; description?: string } = {};
+    if (req.body?.name !== undefined) {
+      const name = cleanText(req.body.name, 120);
+      if (!name) return res.status(400).json({ error: "কমিটির নাম খালি রাখা যাবে না।" });
+      patch.name = name;
+    }
+    if (req.body?.description !== undefined) {
+      patch.description = cleanText(req.body.description, 500);
+    }
+    const updated = await updateCommittee(id, patch);
+    if (!updated) return res.status(404).json({ error: "কমিটি পাওয়া যায়নি।" });
+    res.json(updated);
   } catch (err) {
     next(err);
   }
 });
 
-app.post("/api/committees/:id/members", requireAdmin, async (req, res, next) => {
+app.delete("/api/committees/:id", requireStaff, async (req: AuthedRequest, res, next) => {
+  try {
+    const ok = await deleteCommittee(String(req.params.id || ""), req.adminUser!);
+    if (!ok) return res.status(404).json({ error: "কমিটি পাওয়া যায়নি।" });
+    res.json({ ok: true, movedToRecycleBin: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/committees/:id/members", requireStaff, async (req, res, next) => {
   try {
     const committeeId = String(req.params.id || "");
     const memberId = cleanText(req.body?.memberId, 60);
@@ -550,7 +717,36 @@ app.post("/api/committees/:id/members", requireAdmin, async (req, res, next) => 
   }
 });
 
-app.put("/api/committee-members/:id", requireAdmin, async (req, res, next) => {
+app.post("/api/committees/:id/members/bulk", requireStaff, async (req, res, next) => {
+  try {
+    const committeeId = String(req.params.id || "");
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+    const defaultPosition = cleanText(req.body?.defaultPosition, 120) || "সদস্য";
+    if (rawItems.length === 0) {
+      return res.status(400).json({ error: "অন্তত একজন সদস্য নির্বাচন করুন।" });
+    }
+    if (rawItems.length > 100) {
+      return res.status(400).json({ error: "একবারে সর্বোচ্চ ১০০ জন সদস্য যোগ করা যাবে।" });
+    }
+    const items: { memberId: string; position: string }[] = [];
+    for (const raw of rawItems) {
+      const memberId = cleanText(raw?.memberId ?? raw, 60);
+      const position = cleanText(raw?.position, 120) || defaultPosition;
+      if (memberId) items.push({ memberId, position });
+    }
+    if (items.length === 0) {
+      return res.status(400).json({ error: "বৈধ সদস্য নির্বাচন করুন।" });
+    }
+    const result = await bulkAddCommitteeMembers(committeeId, items);
+    res.status(201).json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "";
+    if (msg.includes("কমিটি পাওয়া যায়নি")) return res.status(404).json({ error: msg });
+    next(err);
+  }
+});
+
+app.put("/api/committee-members/:id", requireStaff, async (req, res, next) => {
   try {
     const position =
       req.body?.position !== undefined ? cleanText(req.body.position, 120) : undefined;
@@ -566,15 +762,19 @@ app.put("/api/committee-members/:id", requireAdmin, async (req, res, next) => {
   }
 });
 
-app.delete("/api/committee-members/:id", requireAdmin, async (req, res, next) => {
-  try {
-    const ok = await deleteCommitteeMember(String(req.params.id || ""));
-    if (!ok) return res.status(404).json({ error: "তথ্য পাওয়া যায়নি।" });
-    res.json({ ok: true });
-  } catch (err) {
-    next(err);
+app.delete(
+  "/api/committee-members/:id",
+  requireStaff,
+  async (req: AuthedRequest, res, next) => {
+    try {
+      const ok = await deleteCommitteeMember(String(req.params.id || ""), req.adminUser!);
+      if (!ok) return res.status(404).json({ error: "তথ্য পাওয়া যায়নি।" });
+      res.json({ ok: true, movedToRecycleBin: true });
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
 
 // --- Events ---
 app.get("/api/events", async (_req, res, next) => {
@@ -585,7 +785,7 @@ app.get("/api/events", async (_req, res, next) => {
   }
 });
 
-app.post("/api/events", requireAdmin, async (req, res, next) => {
+app.post("/api/events", requireStaff, async (req, res, next) => {
   try {
     const title = cleanText(req.body?.title, 200);
     const date = cleanText(req.body?.date, 40);
@@ -601,11 +801,11 @@ app.post("/api/events", requireAdmin, async (req, res, next) => {
   }
 });
 
-app.delete("/api/events/:id", requireAdmin, async (req, res, next) => {
+app.delete("/api/events/:id", requireStaff, async (req: AuthedRequest, res, next) => {
   try {
-    const ok = await deleteEvent(String(req.params.id || ""));
+    const ok = await deleteEvent(String(req.params.id || ""), req.adminUser!);
     if (!ok) return res.status(404).json({ error: "ইভেন্ট পাওয়া যায়নি।" });
-    res.json({ ok: true });
+    res.json({ ok: true, movedToRecycleBin: true });
   } catch (err) {
     next(err);
   }
@@ -620,7 +820,7 @@ app.get("/api/notices", async (_req, res, next) => {
   }
 });
 
-app.post("/api/notices", requireAdmin, async (req, res, next) => {
+app.post("/api/notices", requireStaff, async (req, res, next) => {
   try {
     const title = cleanText(req.body?.title, 200);
     const date = cleanText(req.body?.date, 40) || new Date().toISOString().slice(0, 10);
@@ -634,11 +834,11 @@ app.post("/api/notices", requireAdmin, async (req, res, next) => {
   }
 });
 
-app.delete("/api/notices/:id", requireAdmin, async (req, res, next) => {
+app.delete("/api/notices/:id", requireStaff, async (req: AuthedRequest, res, next) => {
   try {
-    const ok = await deleteNotice(String(req.params.id || ""));
+    const ok = await deleteNotice(String(req.params.id || ""), req.adminUser!);
     if (!ok) return res.status(404).json({ error: "নোটিশ পাওয়া যায়নি।" });
-    res.json({ ok: true });
+    res.json({ ok: true, movedToRecycleBin: true });
   } catch (err) {
     next(err);
   }
@@ -653,7 +853,7 @@ app.get("/api/notifications", async (_req, res, next) => {
   }
 });
 
-app.post("/api/notifications", requireAdmin, async (req, res, next) => {
+app.post("/api/notifications", requireStaff, async (req, res, next) => {
   try {
     const title = cleanText(req.body?.title, 180);
     const message = cleanText(req.body?.message, 1500);
@@ -669,18 +869,22 @@ app.post("/api/notifications", requireAdmin, async (req, res, next) => {
   }
 });
 
-app.delete("/api/notifications/:id", requireAdmin, async (req, res, next) => {
-  try {
-    const ok = await deleteNotification(String(req.params.id || ""));
-    if (!ok) return res.status(404).json({ error: "নোটিফিকেশন পাওয়া যায়নি।" });
-    res.json({ ok: true });
-  } catch (err) {
-    next(err);
+app.delete(
+  "/api/notifications/:id",
+  requireStaff,
+  async (req: AuthedRequest, res, next) => {
+    try {
+      const ok = await deleteNotification(String(req.params.id || ""), req.adminUser!);
+      if (!ok) return res.status(404).json({ error: "নোটিফিকেশন পাওয়া যায়নি।" });
+      res.json({ ok: true, movedToRecycleBin: true });
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
 
-// --- Donations ---
-app.get("/api/donations", requireAdmin, async (_req, res, next) => {
+// --- Donations (Admin only for read/verify/delete) ---
+app.get("/api/donations", requireAdminOnly, async (_req, res, next) => {
   try {
     res.json(await listDonations());
   } catch (err) {
@@ -725,7 +929,7 @@ app.post(
   }
 );
 
-app.put("/api/donations/:id/verify", requireAdmin, async (req, res, next) => {
+app.put("/api/donations/:id/verify", requireAdminOnly, async (req, res, next) => {
   try {
     const updated = await verifyDonation(String(req.params.id || ""));
     if (!updated) return res.status(404).json({ error: "অনুদান পাওয়া যায়নি।" });
@@ -735,18 +939,22 @@ app.put("/api/donations/:id/verify", requireAdmin, async (req, res, next) => {
   }
 });
 
-app.delete("/api/donations/:id", requireAdmin, async (req, res, next) => {
-  try {
-    const ok = await deleteDonation(String(req.params.id || ""));
-    if (!ok) return res.status(404).json({ error: "অনুদান পাওয়া যায়নি।" });
-    res.json({ ok: true });
-  } catch (err) {
-    next(err);
+app.delete(
+  "/api/donations/:id",
+  requireAdminOnly,
+  async (req: AuthedRequest, res, next) => {
+    try {
+      const ok = await deleteDonation(String(req.params.id || ""), req.adminUser!);
+      if (!ok) return res.status(404).json({ error: "অনুদান পাওয়া যায়নি।" });
+      res.json({ ok: true, movedToRecycleBin: true });
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
 
-// --- Contact Messages ---
-app.get("/api/messages", requireAdmin, async (_req, res, next) => {
+// --- Contact Messages (Admin only for read/delete) ---
+app.get("/api/messages", requireAdminOnly, async (_req, res, next) => {
   try {
     res.json(await listMessages());
   } catch (err) {
@@ -776,17 +984,21 @@ app.post(
   }
 );
 
-app.delete("/api/messages/:id", requireAdmin, async (req, res, next) => {
-  try {
-    const ok = await deleteMessage(String(req.params.id || ""));
-    if (!ok) return res.status(404).json({ error: "বার্তা পাওয়া যায়নি।" });
-    res.json({ ok: true });
-  } catch (err) {
-    next(err);
+app.delete(
+  "/api/messages/:id",
+  requireAdminOnly,
+  async (req: AuthedRequest, res, next) => {
+    try {
+      const ok = await deleteMessage(String(req.params.id || ""), req.adminUser!);
+      if (!ok) return res.status(404).json({ error: "বার্তা পাওয়া যায়নি।" });
+      res.json({ ok: true, movedToRecycleBin: true });
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
 
-// --- Settings ---
+// --- Settings (Admin only for update) ---
 app.get("/api/settings", async (_req, res, next) => {
   try {
     res.json(await getSettings());
@@ -795,7 +1007,7 @@ app.get("/api/settings", async (_req, res, next) => {
   }
 });
 
-app.put("/api/settings", requireAdmin, async (req, res, next) => {
+app.put("/api/settings", requireAdminOnly, async (req, res, next) => {
   try {
     const patch: { logoUrl?: string; appDownloadUrl?: string } = {};
     if (req.body?.logoUrl !== undefined) {
@@ -829,6 +1041,10 @@ app.use("/api", (_req, res) => {
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   if (err instanceof SheetsAuthError) {
     return res.status(503).json({ error: err.message });
+  }
+  const msg = err instanceof Error ? err.message : "";
+  if (msg.includes("Google Apps Script (Code.gs)")) {
+    return res.status(503).json({ error: msg });
   }
   console.error("[api error]", err);
   return res.status(500).json({

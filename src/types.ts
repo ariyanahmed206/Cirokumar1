@@ -95,9 +95,14 @@ export interface SiteSettings {
   appDownloadUrl: string;
 }
 
+export type AdminRole = "admin" | "moderator";
+export type AdminAccountStatus = "active" | "revoked";
+
 export interface AdminUserSummary {
   id: string;
   username: string;
+  role: AdminRole;
+  status: AdminAccountStatus;
   createdAt: string;
 }
 
@@ -108,6 +113,28 @@ export interface AdminSessionStatus {
   ephemeral?: boolean;
   sheetsAuthError?: boolean;
   username?: string;
+  role?: AdminRole;
+}
+
+export type RecycleBinEntityType =
+  | "member"
+  | "committee"
+  | "committee_member"
+  | "event"
+  | "notice"
+  | "notification"
+  | "donation"
+  | "message";
+
+export interface RecycleBinItem {
+  id: string;
+  entityType: RecycleBinEntityType;
+  entityId: string;
+  title: string;
+  dataJson: string;
+  deletedBy: string;
+  deletedByRole: AdminRole;
+  deletedAt: string;
 }
 
 export interface StoragePayload {
@@ -120,12 +147,21 @@ export interface StoragePayload {
   donations: Donation[];
   messages: ContactMessage[];
   settings: { key: string; value: string }[];
-  admin_users: { id: string; username: string; passwordHash: string; createdAt: string }[];
+  admin_users: {
+    id: string;
+    username: string;
+    passwordHash: string;
+    role: AdminRole;
+    status: AdminAccountStatus;
+    createdAt: string;
+  }[];
   admin_sessions: {
     tokenHash: string;
     userId: string;
     username: string;
+    role: AdminRole;
     expiresAt: string;
     createdAt: string;
   }[];
+  recycle_bin: RecycleBinItem[];
 }

@@ -23,5 +23,6 @@ export function buildInitialSeedPayload(): StoragePayload {
     ],
     admin_users: [],
     admin_sessions: [],
+    recycle_bin: [],
   };
 }

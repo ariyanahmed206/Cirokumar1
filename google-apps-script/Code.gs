@@ -1,16 +1,11 @@
 /**
- * চিরকুমার সংঘ বাংলাদেশ — Google Sheets Database Web App
+ * চিরকুমার সংঘ বাংলাদেশ — Google Sheets Database Web App (v2 - Backward Compatible RBAC & Recycle Bin)
  *
- * সেটআপ নির্দেশিকা:
- * ১. একটি নতুন Google Sheet খুলুন।
- * ২. Extensions -> Apps Script এ যান।
- * ৩. এই সম্পূর্ণ কোডটি পেস্ট করে Save করুন।
- * ৪. (ঐচ্ছিক কিন্তু নিরাপদ) Project Settings -> Script Properties এ গিয়ে
- *    `API_SECRET` নামে একটি শক্তিশালী সিক্রেট সেট করুন (Vercel এর GOOGLE_SHEET_SECRET এর সাথে মিল রেখে)।
- * ৫. Deploy -> New deployment -> Web app নির্বাচন করুন:
- *    - Execute as: Me
- *    - Who has access: Anyone
- * ৬. পাওয়া Web App URL টি Vercel এর `GOOGLE_SHEET_URL` এ যোগ করুন।
+ * আপডেট নির্দেশিকা (পুরোনো ডেটা অক্ষুণ্ণ রেখে):
+ * ১. আপনার Google Sheet → Extensions → Apps Script খুলুন।
+ * ২. এই সম্পূর্ণ কোডটি পেস্ট করে Save করুন।
+ * ৩. Deploy → Manage deployments → Edit (কলম আইকন) → Version: New version → Deploy।
+ *    (এতে আপনার আগের Web App URL ও API_SECRET একই থাকবে, পুরোনো কোনো ডেটা মুছবে না।)
  */
 
 var SHEET_SCHEMAS = {
@@ -57,8 +52,18 @@ var SHEET_SCHEMAS = {
   ],
   messages: ["id", "name", "email", "message", "createdAt"],
   settings: ["key", "value"],
-  admin_users: ["id", "username", "passwordHash", "createdAt"],
-  admin_sessions: ["tokenHash", "userId", "username", "expiresAt", "createdAt"]
+  admin_users: ["id", "username", "passwordHash", "role", "status", "createdAt"],
+  admin_sessions: ["tokenHash", "userId", "username", "role", "expiresAt", "createdAt"],
+  recycle_bin: [
+    "id",
+    "entityType",
+    "entityId",
+    "title",
+    "dataJson",
+    "deletedBy",
+    "deletedByRole",
+    "deletedAt"
+  ]
 };
 
 function jsonResponse(obj) {
@@ -87,21 +92,39 @@ function getOrCreateSheet(ss, tableName) {
   return sheet;
 }
 
+/**
+ * Backward-compatible header-mapped reader so existing sheets with fewer/reordered columns
+ * preserve 100% of their old data during schema upgrades.
+ */
 function readTable(ss, tableName) {
-  var headers = SHEET_SCHEMAS[tableName];
+  var schemaHeaders = SHEET_SCHEMAS[tableName];
   var sheet = getOrCreateSheet(ss, tableName);
   var lastRow = sheet.getLastRow();
-  if (lastRow <= 1) return [];
-  var values = sheet.getRange(2, 1, lastRow - 1, headers.length).getDisplayValues();
+  var lastCol = sheet.getLastColumn();
+  if (lastRow <= 1 || lastCol < 1) return [];
+
+  var actualHeaders = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
+  var headerIndexMap = {};
+  for (var h = 0; h < actualHeaders.length; h++) {
+    var key = String(actualHeaders[h] || "").trim();
+    if (key) headerIndexMap[key] = h;
+  }
+
+  var values = sheet.getRange(2, 1, lastRow - 1, lastCol).getDisplayValues();
   var rows = [];
   for (var i = 0; i < values.length; i++) {
     var rowVals = values[i];
     var obj = {};
     var hasAny = false;
-    for (var j = 0; j < headers.length; j++) {
-      var val = rowVals[j] === undefined || rowVals[j] === null ? "" : String(rowVals[j]);
+    for (var j = 0; j < schemaHeaders.length; j++) {
+      var colName = schemaHeaders[j];
+      var colIdx = headerIndexMap[colName];
+      var val =
+        colIdx !== undefined && rowVals[colIdx] !== undefined && rowVals[colIdx] !== null
+          ? String(rowVals[colIdx])
+          : "";
       if (val !== "") hasAny = true;
-      obj[headers[j]] = val;
+      obj[colName] = val;
     }
     if (hasAny) rows.push(obj);
   }

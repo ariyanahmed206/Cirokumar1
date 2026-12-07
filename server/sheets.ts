@@ -155,14 +155,40 @@ function normalizePayload(raw: Record<string, unknown>): StoragePayload {
       id: String(u.id || ""),
       username: String(u.username || ""),
       passwordHash: String(u.passwordHash || ""),
+      role: u.role === "moderator" ? "moderator" : "admin",
+      status: u.status === "revoked" ? "revoked" : "active",
       createdAt: String(u.createdAt || new Date().toISOString()),
     })),
     admin_sessions: arr("admin_sessions").map((s) => ({
       tokenHash: String(s.tokenHash || ""),
       userId: String(s.userId || ""),
       username: String(s.username || ""),
+      role: s.role === "moderator" ? "moderator" : "admin",
       expiresAt: String(s.expiresAt || ""),
       createdAt: String(s.createdAt || new Date().toISOString()),
+    })),
+    recycle_bin: arr("recycle_bin").map((r) => ({
+      id: String(r.id || ""),
+      entityType: (
+        [
+          "member",
+          "committee",
+          "committee_member",
+          "event",
+          "notice",
+          "notification",
+          "donation",
+          "message",
+        ].includes(String(r.entityType))
+          ? r.entityType
+          : "member"
+      ) as StoragePayload["recycle_bin"][number]["entityType"],
+      entityId: String(r.entityId || ""),
+      title: String(r.title || ""),
+      dataJson: String(r.dataJson || "{}"),
+      deletedBy: String(r.deletedBy || ""),
+      deletedByRole: r.deletedByRole === "moderator" ? "moderator" : "admin",
+      deletedAt: String(r.deletedAt || new Date().toISOString()),
     })),
   };
 }
@@ -246,11 +272,17 @@ export async function sheetsWriteTable<K extends keyof StoragePayload>(
   }
   const json = (await res.json()) as { ok?: boolean; error?: string };
   if (!json.ok) {
-    if (String(json.error || "").toLowerCase().includes("unauthorized")) {
+    const errText = String(json.error || "");
+    if (errText.toLowerCase().includes("unauthorized")) {
       lastAuthError = true;
       throw new SheetsAuthError();
     }
-    throw new Error(json.error || "Google Sheets write failed");
+    if (errText.includes("Invalid table: recycle_bin")) {
+      throw new Error(
+        "রিসাইকেল বিন ব্যবহার করতে Google Apps Script (Code.gs) নতুন ভার্সনে আপডেট করে Deploy করুন।"
+      );
+    }
+    throw new Error(errText || "Google Sheets write failed");
   }
   lastAuthError = false;
   if (cachedData) {

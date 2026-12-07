@@ -3,9 +3,10 @@ import { ChevronDown, ChevronUp, Eye, EyeOff, Lock, ShieldCheck } from "lucide-r
 import { bootstrapAdmin, fetchAdminStatus, loginAdmin } from "../lib/api";
 import { useRouter } from "../lib/router";
 import { useToast } from "../lib/toast";
+import type { AdminRole } from "../types";
 
 interface AdminLoginProps {
-  onSuccess: (username: string) => void;
+  onSuccess: (username: string, role: AdminRole) => void;
 }
 
 export function AdminLogin({ onSuccess }: AdminLoginProps) {
@@ -29,7 +30,7 @@ export function AdminLogin({ onSuccess }: AdminLoginProps) {
       .then((status) => {
         if (!active) return;
         if (status.authenticated && status.username) {
-          onSuccess(status.username);
+          onSuccess(status.username, status.role || "admin");
           navigate("/admin", true);
           return;
         }
@@ -71,10 +72,12 @@ export function AdminLogin({ onSuccess }: AdminLoginProps) {
       const res = needsSetup
         ? await bootstrapAdmin(username.trim(), password)
         : await loginAdmin(username.trim(), password);
-      onSuccess(res.username);
+      onSuccess(res.username, res.role || "admin");
       showToast(
         needsSetup
           ? "প্রথম অ্যাডমিন অ্যাকাউন্ট তৈরি ও লগইন সম্পন্ন হয়েছে।"
+          : res.role === "moderator"
+          ? "মডারেটর লগইন সফল হয়েছে।"
           : "অ্যাডমিন লগইন সফল হয়েছে।",
         "success"
       );

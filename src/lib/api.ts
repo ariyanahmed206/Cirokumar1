@@ -7,6 +7,8 @@ import {
   SEED_SETTINGS,
 } from "../data/seedData";
 import type {
+  AdminAccountStatus,
+  AdminRole,
   AdminSessionStatus,
   AdminUserSummary,
   AppNotification,
@@ -20,6 +22,7 @@ import type {
   Notice,
   NotificationType,
   PhotoVisibility,
+  RecycleBinItem,
   SiteSettings,
 } from "../types";
 
@@ -295,8 +298,8 @@ export async function fetchAdminStatus(): Promise<AdminSessionStatus> {
 export async function bootstrapAdmin(
   username: string,
   password: string
-): Promise<{ token: string; username: string }> {
-  const data = await requestJson<{ token: string; username: string }>(
+): Promise<{ token: string; username: string; role: AdminRole }> {
+  const data = await requestJson<{ token: string; username: string; role: AdminRole }>(
     "/api/admin/bootstrap",
     {
       method: "POST",
@@ -310,8 +313,8 @@ export async function bootstrapAdmin(
 export async function loginAdmin(
   username: string,
   password: string
-): Promise<{ token: string; username: string }> {
-  const data = await requestJson<{ token: string; username: string }>(
+): Promise<{ token: string; username: string; role: AdminRole }> {
+  const data = await requestJson<{ token: string; username: string; role: AdminRole }>(
     "/api/admin/login",
     {
       method: "POST",
@@ -336,12 +339,35 @@ export async function fetchAdminUsers(): Promise<AdminUserSummary[]> {
 
 export async function createAdminAccount(
   username: string,
-  password: string
+  password: string,
+  role: AdminRole = "moderator"
 ): Promise<AdminUserSummary> {
   return requestJson<AdminUserSummary>("/api/admin/users", {
     method: "POST",
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({ username, password, role }),
   });
+}
+
+export async function updateAdminAccount(
+  id: string,
+  patch: { role?: AdminRole; status?: AdminAccountStatus }
+): Promise<AdminUserSummary> {
+  return requestJson<AdminUserSummary>(
+    `/api/admin/users/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }
+  );
+}
+
+export async function deleteAdminAccount(id: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(
+    `/api/admin/users/${encodeURIComponent(id)}`,
+    {
+      method: "DELETE",
+    }
+  );
 }
 
 export async function changeAdminPassword(
@@ -351,6 +377,36 @@ export async function changeAdminPassword(
   await requestJson<{ ok: boolean }>("/api/admin/change-password", {
     method: "POST",
     body: JSON.stringify({ currentPassword, newPassword }),
+  });
+}
+
+// --- Recycle Bin (Admin only) ---
+
+export async function adminFetchRecycleBin(): Promise<RecycleBinItem[]> {
+  return requestJson<RecycleBinItem[]>("/api/recycle-bin");
+}
+
+export async function adminRestoreRecycleBinItem(
+  id: string
+): Promise<{ ok: boolean; restoredType: string; title: string }> {
+  return requestJson<{ ok: boolean; restoredType: string; title: string }>(
+    `/api/recycle-bin/${encodeURIComponent(id)}/restore`,
+    { method: "POST" }
+  );
+}
+
+export async function adminPermanentDeleteRecycleBinItem(
+  id: string
+): Promise<void> {
+  await requestJson<{ ok: boolean }>(
+    `/api/recycle-bin/${encodeURIComponent(id)}`,
+    { method: "DELETE" }
+  );
+}
+
+export async function adminEmptyRecycleBin(): Promise<void> {
+  await requestJson<{ ok: boolean }>("/api/recycle-bin", {
+    method: "DELETE",
   });
 }
 
@@ -386,6 +442,19 @@ export async function adminCreateCommittee(
   });
 }
 
+export async function adminUpdateCommittee(
+  id: string,
+  patch: { name?: string; description?: string }
+): Promise<Omit<Committee, "members">> {
+  return requestJson<Omit<Committee, "members">>(
+    `/api/committees/${encodeURIComponent(id)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    }
+  );
+}
+
 export async function adminDeleteCommittee(id: string): Promise<void> {
   await requestJson<{ ok: boolean }>(`/api/committees/${encodeURIComponent(id)}`, {
     method: "DELETE",
@@ -401,6 +470,20 @@ export async function adminAddCommitteeMember(
     {
       method: "POST",
       body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function adminBulkAddCommitteeMembers(
+  committeeId: string,
+  items: { memberId: string; position: string }[],
+  defaultPosition = "সদস্য"
+): Promise<{ added: number; skipped: number }> {
+  return requestJson<{ added: number; skipped: number }>(
+    `/api/committees/${encodeURIComponent(committeeId)}/members/bulk`,
+    {
+      method: "POST",
+      body: JSON.stringify({ items, defaultPosition }),
     }
   );
 }

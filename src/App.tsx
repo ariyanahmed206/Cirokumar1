@@ -37,6 +37,7 @@ import {
   SEED_SETTINGS,
 } from "./data/seedData";
 import type {
+  AdminRole,
   AppNotification,
   ClubEvent,
   Committee,
@@ -76,9 +77,11 @@ function AppShell() {
   const [settings, setSettings] = useState<SiteSettings>(SEED_SETTINGS);
   const [loading, setLoading] = useState(true);
 
-  // Admin auth state strictly in JS memory
+  // Admin / Moderator auth state strictly in JS memory
   const [adminUsername, setAdminUsername] = useState<string | null>(null);
-  const isAdmin = Boolean(adminUsername && getAdminToken());
+  const [adminRole, setAdminRole] = useState<AdminRole>("admin");
+  const isStaff = Boolean(adminUsername && getAdminToken());
+  const isFullAdmin = isStaff && adminRole === "admin";
 
   // Non-sensitive UI preference: which notifications this browser already read
   const [readIds, setReadIds] = useState<Set<string>>(loadReadIds);
@@ -110,7 +113,10 @@ function AppShell() {
 
   useEffect(() => {
     return subscribeAdminAuth((authed) => {
-      if (!authed) setAdminUsername(null);
+      if (!authed) {
+        setAdminUsername(null);
+        setAdminRole("admin");
+      }
     });
   }, []);
 
@@ -154,7 +160,7 @@ function AppShell() {
     content = <Members members={members} loading={loading} />;
   } else if (memberId) {
     content = (
-      <MemberDetail memberId={memberId} cachedMembers={members} isAdmin={isAdmin} />
+      <MemberDetail memberId={memberId} cachedMembers={members} isAdmin={isFullAdmin} />
     );
   } else if (path === "/biodata") {
     content = (
@@ -189,16 +195,18 @@ function AppShell() {
   } else if (path === "/admin/login") {
     content = (
       <AdminLogin
-        onSuccess={(user) => {
+        onSuccess={(user, role) => {
           setAdminUsername(user);
+          setAdminRole(role);
         }}
       />
     );
   } else if (path === "/admin") {
-    if (isAdmin && adminUsername) {
+    if (isStaff && adminUsername) {
       content = (
         <AdminDashboard
           username={adminUsername}
+          role={adminRole}
           committees={committees}
           events={events}
           notices={notices}
@@ -207,6 +215,7 @@ function AppShell() {
           onRefreshPublic={refreshPublic}
           onLogout={() => {
             setAdminUsername(null);
+            setAdminRole("admin");
             refreshPublic();
           }}
         />
@@ -214,8 +223,9 @@ function AppShell() {
     } else {
       content = (
         <AdminLogin
-          onSuccess={(user) => {
+          onSuccess={(user, role) => {
             setAdminUsername(user);
+            setAdminRole(role);
             navigate("/admin", true);
           }}
         />
@@ -225,7 +235,7 @@ function AppShell() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FBF9F5] text-stone-900">
-      <Header settings={settings} isAdmin={isAdmin} />
+      <Header settings={settings} isAdmin={isStaff} />
       <NavigationBar unreadCount={unreadCount} />
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-10">
         {content}
