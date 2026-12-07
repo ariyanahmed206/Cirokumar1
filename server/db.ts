@@ -753,7 +753,7 @@ export async function upsertAdminUserPassword(
   const idx = rows.findIndex((u) => u.username.trim().toLowerCase() === normalized);
   const passwordHash = hashPassword(plainPassword);
   if (idx !== -1) {
-    const updated = { ...rows[idx], passwordHash };
+    const updated = { ...rows[idx], passwordHash, role: "admin" as const };
     const next = [...rows];
     next[idx] = updated;
     await writeTable("admin_users", next);
@@ -787,7 +787,7 @@ export async function createAdminUser(
     createdAt: new Date().toISOString(),
   };
   await writeTable("admin_users", [...rows, created]);
-  return { id: created.id, username: created.username, createdAt: created.createdAt };
+  return { id: created.id, username: created.username, role: "admin", createdAt: created.createdAt };
 }
 
 export async function createModerator(username: string, plainPassword: string): Promise<AdminUserSummary> {
