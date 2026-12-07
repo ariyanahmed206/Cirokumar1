@@ -483,7 +483,7 @@ export function AdminDashboard({
     const entries = bulkCommitteeText.split("\n").map((line) => {
       const [name, position] = line.split("|").map((part) => part.trim());
       return { name, position };
-    }).filter((entry) => entry.name && entry.position);
+    }).filter((entry): entry is { name: string; position: string } => Boolean(entry.name && entry.position));
     if (!entries.length) {
       showToast("প্রতি লাইনে নাম | পদবী লিখুন।", "error");
       return;
@@ -500,12 +500,12 @@ export function AdminDashboard({
   };
 
   const handleDeleteAdmin = async (id: string) => {
-    if (!window.confirm("এই Moderator অ্যাকাউন্টটি মুছে ফেলবেন?")) return;
+    if (!window.confirm("এই অ্যাকাউন্টটি মুছে ফেলবেন?")) return;
     setBusy(true);
     try {
       await adminDeleteAccount(id);
       setAdminUsers((prev) => prev.filter((user) => user.id !== id));
-      showToast("Moderator মুছে ফেলা হয়েছে।", "success");
+      showToast("অ্যাকাউন্ট মুছে ফেলা হয়েছে।", "success");
     } catch (err) { showToast(err instanceof Error ? err.message : "অ্যাকাউন্ট মুছতে পারেনি।", "error"); }
     finally { setBusy(false); }
   };
