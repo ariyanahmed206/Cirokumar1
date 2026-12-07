@@ -78,6 +78,7 @@ function AppShell() {
 
   // Admin auth state strictly in JS memory
   const [adminUsername, setAdminUsername] = useState<string | null>(null);
+  const [adminRole, setAdminRole] = useState<"admin" | "moderator">("admin");
   const isAdmin = Boolean(adminUsername && getAdminToken());
 
   // Non-sensitive UI preference: which notifications this browser already read
@@ -189,8 +190,9 @@ function AppShell() {
   } else if (path === "/admin/login") {
     content = (
       <AdminLogin
-        onSuccess={(user) => {
+        onSuccess={(user, role) => {
           setAdminUsername(user);
+          setAdminRole(role);
         }}
       />
     );
@@ -199,6 +201,7 @@ function AppShell() {
       content = (
         <AdminDashboard
           username={adminUsername}
+          role={adminRole}
           committees={committees}
           events={events}
           notices={notices}
@@ -207,6 +210,7 @@ function AppShell() {
           onRefreshPublic={refreshPublic}
           onLogout={() => {
             setAdminUsername(null);
+            setAdminRole("admin");
             refreshPublic();
           }}
         />
