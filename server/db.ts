@@ -854,7 +854,7 @@ export async function createAdminSession(userId: string, username: string): Prom
 
 export async function validateAdminSession(
   rawToken: string | undefined
-): Promise<{ userId: string; username: string } | null> {
+): Promise<{ userId: string; username: string; role: "admin" | "moderator" } | null> {
   if (!rawToken || rawToken.length < 32) return null;
   const targetHash = hashToken(rawToken);
   const sessions = await readTable("admin_sessions");
@@ -864,16 +864,17 @@ export async function validateAdminSession(
       timingSafeStringEqual(s.tokenHash, targetHash) &&
       new Date(s.expiresAt).getTime() > now
   );
-  if (match) {
-    return { userId: match.userId, username: match.username };
-  }
-  if (
+  const stateless = !match &&
     Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) &&
     getActiveBackend() === "json"
-  ) {
-    return verifySignedStatelessToken(rawToken);
-  }
-  return null;
+      ? verifySignedStatelessToken(rawToken)
+      : null;
+  const identity = match ? { userId: match.userId, username: match.username } : stateless;
+  if (!identity) return null;
+  const users = await readTable("admin_users", true);
+  const user = users.find((entry) => entry.id === identity.userId);
+  if (!user) return null;
+  return { ...identity, role: user.role === "moderator" ? "moderator" : "admin" };
 }
 
 export async function deleteAdminSession(rawToken: string | undefined): Promise<void> {
