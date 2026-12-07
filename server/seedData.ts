@@ -22,6 +22,7 @@ export function buildInitialSeedPayload(): StoragePayload {
       { key: "appDownloadUrl", value: SEED_SETTINGS.appDownloadUrl },
     ],
     admin_users: [],
+    recycle_bin: [],
     admin_sessions: [],
   };
 }
