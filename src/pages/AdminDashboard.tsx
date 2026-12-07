@@ -34,7 +34,7 @@ import {
   adminDeleteNotification,
   adminBulkAddCommitteeMembers,
   adminUpdateCommittee,
-  adminDeleteAccount,
+  deleteAdminAccount,
   updateAdminRole,
   fetchRecycleBin,
   restoreRecycleBinItem,
@@ -503,7 +503,7 @@ export function AdminDashboard({
     if (!window.confirm("এই অ্যাকাউন্টটি মুছে ফেলবেন?")) return;
     setBusy(true);
     try {
-      await adminDeleteAccount(id);
+      await deleteAdminAccount(id);
       setAdminUsers((prev) => prev.filter((user) => user.id !== id));
       showToast("অ্যাকাউন্ট মুছে ফেলা হয়েছে।", "success");
     } catch (err) { showToast(err instanceof Error ? err.message : "অ্যাকাউন্ট মুছতে পারেনি।", "error"); }
