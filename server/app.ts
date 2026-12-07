@@ -192,6 +192,7 @@ app.get("/api/admin/status", async (req, res, next) => {
       ephemeral,
       sheetsAuthError: hasSheetsAuthError(),
       username: session?.username,
+      role: session?.role,
     });
   } catch (err) {
     next(err);
@@ -224,7 +225,7 @@ app.post(
       }
       const created = await createAdminUser(username, password);
       const token = await createAdminSession(created.id, created.username);
-      res.status(201).json({ token, username: created.username });
+      res.status(201).json({ token, username: created.username, role: "admin" });
     } catch (err) {
       next(err);
     }
@@ -251,7 +252,7 @@ app.post(
       ) {
         const synced = await upsertAdminUserPassword(envAdmin.username, envAdmin.password);
         const token = await createAdminSession(synced.id, synced.username);
-        return res.json({ token, username: synced.username });
+        return res.json({ token, username: synced.username, role: "admin" });
       }
 
       // 2. Stored scrypt admin user lookup (case-insensitive)
@@ -261,7 +262,7 @@ app.post(
       }
 
       const token = await createAdminSession(user.id, user.username);
-      return res.json({ token, username: user.username });
+      return res.json({ token, username: user.username, role: user.role === "moderator" ? "moderator" : "admin" });
     } catch (err) {
       return next(err);
     }
