@@ -117,6 +117,7 @@ function readJsonStore(): StoragePayload {
       messages: Array.isArray(raw.messages) ? raw.messages : [],
       settings: Array.isArray(raw.settings) ? raw.settings : seed.settings,
       admin_users: Array.isArray(raw.admin_users) ? raw.admin_users : [],
+      recycle_bin: Array.isArray(raw.recycle_bin) ? raw.recycle_bin : [],
       admin_sessions: Array.isArray(raw.admin_sessions) ? raw.admin_sessions : [],
     };
   } catch {
@@ -352,13 +353,51 @@ export async function updateMember(
   return updated;
 }
 
+async function archiveDeletedRecord(
+  tableName: "members" | "committees" | "committee_members" | "events" | "notices" | "notifications" | "donations" | "messages",
+  record: Record<string, unknown>,
+  deletedBy = "admin"
+): Promise<void> {
+  const bin = await readTable("recycle_bin", true);
+  const id = generateId("trash");
+  const label = String(record.name || record.title || record.donorName || record.id || tableName);
+  await writeTable("recycle_bin", [...bin, { id, tableName, recordId: String(record.id || ""), label, payload: JSON.stringify(record), deletedBy, deletedAt: new Date().toISOString() }]);
+}
+
+export async function listRecycleBin() {
+  return (await readTable("recycle_bin", true)).sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
+}
+
+export async function restoreRecycleBinItem(id: string): Promise<boolean> {
+  const bin = await readTable("recycle_bin", true);
+  const item = bin.find((entry) => entry.id === id);
+  if (!item) return false;
+  const allowed = ["members", "committees", "committee_members", "events", "notices", "notifications", "donations", "messages"];
+  if (!allowed.includes(item.tableName)) throw new Error("এই তথ্য Restore করা যাবে না");
+  const table = item.tableName as "members" | "committees" | "committee_members" | "events" | "notices" | "notifications" | "donations" | "messages";
+  const rows = await readTable(table, true) as unknown as Record<string, unknown>[];
+  const record = JSON.parse(item.payload) as Record<string, unknown>;
+  if (!rows.some((row) => String(row.id) === item.recordId)) await writeTable(table, [...rows, record] as never);
+  await writeTable("recycle_bin", bin.filter((entry) => entry.id !== id));
+  return true;
+}
+
+export async function permanentlyDeleteRecycleBinItem(id: string): Promise<boolean> {
+  const bin = await readTable("recycle_bin", true);
+  if (!bin.some((entry) => entry.id === id)) return false;
+  await writeTable("recycle_bin", bin.filter((entry) => entry.id !== id));
+  return true;
+}
+
 export async function deleteMember(id: string): Promise<boolean> {
   const members = await readTable("members", true);
   const next = members.filter((m) => m.id !== id);
   if (next.length === members.length) return false;
+  await archiveDeletedRecord("members", members.find((m) => m.id === id)! as unknown as Record<string, unknown>);
   await writeTable("members", next);
   const cm = await readTable("committee_members", true);
   const filteredCm = cm.filter((item) => item.memberId !== id);
+  for (const item of cm.filter((entry) => entry.memberId === id)) await archiveDeletedRecord("committee_members", item as unknown as Record<string, unknown>);
   if (filteredCm.length !== cm.length) {
     await writeTable("committee_members", filteredCm);
   }
@@ -415,8 +454,10 @@ export async function deleteCommittee(id: string): Promise<boolean> {
   const committees = await readTable("committees", true);
   const next = committees.filter((c) => c.id !== id);
   if (next.length === committees.length) return false;
+  await archiveDeletedRecord("committees", committees.find((c) => c.id === id)! as unknown as Record<string, unknown>);
   await writeTable("committees", next);
   const cm = await readTable("committee_members", true);
+  for (const item of cm.filter((entry) => entry.committeeId === id)) await archiveDeletedRecord("committee_members", item as unknown as Record<string, unknown>);
   await writeTable(
     "committee_members",
     cm.filter((item) => item.committeeId !== id)
@@ -500,6 +541,7 @@ export async function deleteEvent(id: string): Promise<boolean> {
   const rows = await readTable("events", true);
   const next = rows.filter((r) => r.id !== id);
   if (next.length === rows.length) return false;
+  await archiveDeletedRecord("events", rows.find((item) => item.id === id)! as unknown as Record<string, unknown>);
   await writeTable("events", next);
   return true;
 }
@@ -526,6 +568,7 @@ export async function deleteNotice(id: string): Promise<boolean> {
   const rows = await readTable("notices", true);
   const next = rows.filter((r) => r.id !== id);
   if (next.length === rows.length) return false;
+  await archiveDeletedRecord("notices", rows.find((item) => item.id === id)! as unknown as Record<string, unknown>);
   await writeTable("notices", next);
   return true;
 }
@@ -552,6 +595,7 @@ export async function deleteNotification(id: string): Promise<boolean> {
   const rows = await readTable("notifications", true);
   const next = rows.filter((r) => r.id !== id);
   if (next.length === rows.length) return false;
+  await archiveDeletedRecord("notifications", rows.find((item) => item.id === id)! as unknown as Record<string, unknown>);
   await writeTable("notifications", next);
   return true;
 }
@@ -590,6 +634,7 @@ export async function deleteDonation(id: string): Promise<boolean> {
   const rows = await readTable("donations", true);
   const next = rows.filter((r) => r.id !== id);
   if (next.length === rows.length) return false;
+  await archiveDeletedRecord("donations", rows.find((item) => item.id === id)! as unknown as Record<string, unknown>);
   await writeTable("donations", next);
   return true;
 }
@@ -616,6 +661,7 @@ export async function deleteMessage(id: string): Promise<boolean> {
   const rows = await readTable("messages", true);
   const next = rows.filter((r) => r.id !== id);
   if (next.length === rows.length) return false;
+  await archiveDeletedRecord("messages", rows.find((item) => item.id === id)! as unknown as Record<string, unknown>);
   await writeTable("messages", next);
   return true;
 }
@@ -650,6 +696,7 @@ export async function listAdminUsers(): Promise<AdminUserSummary[]> {
   return rows.map((u) => ({
     id: u.id,
     username: u.username,
+    role: u.role === "moderator" ? "moderator" : "admin",
     createdAt: u.createdAt,
   }));
 }
@@ -678,6 +725,7 @@ export async function upsertAdminUserPassword(
     id: generateId("adm"),
     username: username.trim(),
     passwordHash,
+    role: "admin" as const,
     createdAt: new Date().toISOString(),
   };
   await writeTable("admin_users", [...rows, created]);
@@ -697,10 +745,42 @@ export async function createAdminUser(
     id: generateId("adm"),
     username: username.trim(),
     passwordHash: hashPassword(plainPassword),
+    role: "admin" as const,
     createdAt: new Date().toISOString(),
   };
   await writeTable("admin_users", [...rows, created]);
   return { id: created.id, username: created.username, createdAt: created.createdAt };
+}
+
+export async function createModerator(username: string, plainPassword: string): Promise<AdminUserSummary> {
+  const rows = await readTable("admin_users", true);
+  const normalized = username.trim().toLowerCase();
+  if (rows.some((u) => u.username.trim().toLowerCase() === normalized)) throw new Error("এই ইউজারনেম ইতিমধ্যে ব্যবহৃত হয়েছে");
+  const created = { id: generateId("mod"), username: username.trim(), passwordHash: hashPassword(plainPassword), role: "moderator" as const, createdAt: new Date().toISOString() };
+  await writeTable("admin_users", [...rows, created]);
+  return { id: created.id, username: created.username, role: "moderator", createdAt: created.createdAt };
+}
+
+export async function deleteAdminUser(id: string, currentUserId: string): Promise<boolean> {
+  if (id === currentUserId) throw new Error("নিজের অ্যাকাউন্ট মুছতে পারবেন না");
+  const rows = await readTable("admin_users", true);
+  const target = rows.find((u) => u.id === id);
+  if (!target) return false;
+  if (target.role !== "moderator") throw new Error("শুধু Moderator অ্যাকাউন্ট মুছতে পারবেন");
+  await writeTable("admin_users", rows.filter((u) => u.id !== id));
+  const sessions = await readTable("admin_sessions", true);
+  await writeTable("admin_sessions", sessions.filter((s) => s.userId !== id));
+  return true;
+}
+
+export async function setAdminUserRole(id: string, role: "admin" | "moderator"): Promise<AdminUserSummary | null> {
+  const rows = await readTable("admin_users", true);
+  const index = rows.findIndex((u) => u.id === id);
+  if (index < 0) return null;
+  const updated = { ...rows[index], role };
+  const next = [...rows]; next[index] = updated;
+  await writeTable("admin_users", next);
+  return { id: updated.id, username: updated.username, role, createdAt: updated.createdAt };
 }
 
 export async function findAdminByUsername(username: string) {
