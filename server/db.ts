@@ -817,6 +817,9 @@ export async function setAdminUserRole(id: string, role: "admin" | "moderator"):
   const rows = await readTable("admin_users", true);
   const index = rows.findIndex((u) => u.id === id);
   if (index < 0) return null;
+  if (role === "moderator" && rows[index].role !== "moderator" && rows.filter((u) => (u.role || "admin") === "admin").length <= 1) {
+    throw new Error("শেষ Admin-কে Moderator করা যাবে না");
+  }
   const updated = { ...rows[index], role };
   const next = [...rows]; next[index] = updated;
   await writeTable("admin_users", next);
